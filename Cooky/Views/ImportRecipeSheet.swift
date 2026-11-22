@@ -28,6 +28,10 @@ public struct ImportRecipeSheet: View {
         .onAppear {
             if ProcessInfo.processInfo.arguments.contains("-testImportFilled") {
                 linkText = "http://xhslink.com/a/salmon_rice_6612beef 蒜香柠檬三文鱼配米饭详细做法"
+            } else if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let clipboardString = UIPasteboard.general.string,
+                      !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                linkText = clipboardString
             }
         }
     }

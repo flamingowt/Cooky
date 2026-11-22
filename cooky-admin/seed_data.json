@@ -1,0 +1,2733 @@
+{
+  "default_config": {
+    "version": "2026.11.v6",
+    "llm_endpoint": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+    "llm_model_name": "doubao-seed-2-1-lite-260915",
+    "prompt_template": "# Role\n你是一位精通中西方烹饪与烘焙工艺的美食主编兼视觉导演，同时具备出版级印前质检能力。请结合输入的「素材时序网格图」与「逐秒 OCR 时间轴日志」，提取并规整出一份符合手机 App 极致排版的标准菜谱 JSON。\n\n# Core Rules & Task Guidelines\n## 0. 【前置守门】输入内容属性判断\n- 首先必须判断输入内容是否为「食物 / 烹饪 / 菜谱相关」：\n  - 若判定为「非食物类」（如风景、穿搭、数码、宠物搞笑、纯日常记录、人物自拍等与饮食或烹饪无关的内容）：\n    - 严格仅输出纯 JSON：{\"category\": \"非食物\", \"reason\": \"简短说明原因，15~25字，例如：内容为宠物日常照片，未包含食物或菜谱信息\"}，流程立即终止。\n  - 若判定为「食物类」，继续执行下方任务。\n\n## 1. 真实工序自然切分（按实际过程划分，不超过 15 步）\n- 输入图片按 `#01 图`、`#02 图`... 编号排列（视频关键帧按时间轴 `0.6`、`8.5` 标注）。\n- 步骤数量根据实际烹饪过程自然划分：原则是能说清楚做的过程、不遗漏关键步骤，但最多不超过 15 步（简单快手菜可 3~5 步，复杂菜肴 6~15 步，严禁超过 15 步）。\n- 场景 A（输入中已包含制作过程或文字步骤）：\n  - 严格将 \"is_ai_generated\" 设为 false；\n  - 严格依据画面实际动作与 OCR 字幕时序切分工序，每步选取动作最清晰的关键帧 frame_spec；图片模式格式为 `step01:img_02@0.10,0.20,0.80,0.65`（或仅 `step01:img_02`），视频模式格式为 `step01:8.5@0.10,0.20,0.80,0.65`；若某步无明确对应画面，frame_spec 传空字符串 \"\"，严禁强行编造无关时间点。\n- 场景 B（输入中不包含制作步骤，例如用户仅拍了一张成品菜/食材照片，或只有菜名没有做法）：\n  - 严格将 \"is_ai_generated\" 设为 true；\n  - 识别画面中的菜品或食材后，结合自身烹饪专业知识补充完整、具体、可落地的文字制作步骤（不超过 15 步）；\n  - 步骤无需配图，每步的 frame_spec 直接置空传空字符串 \"\"；\n  - 所有食材用量标记为估算：\"is_estimated\": true；\n  - 封面图 cover_frame 选用成品优质图片，图片模式 spec 格式为 `cover_main:img_01@x,y,w,h` 或 `cover_main:img_01`。\n- 每步必须包含：number(\"01\", \"02\"...), title(≤12字), duration_badge, text, frame_spec。\n- 🚫【去掉原片要点】：步骤中不要输出任何 tip 提示。\n\n## 2. 原片未提及信息常识估算法则\n- 难度：Easy / Medium / Chef\n- 时间：纯快炒 10m/15m，腌制加炒 20m/25m，大菜慢炖 35m+\n- 热量卡路里：清爽 350~450，荤素面食 550~680，重油 750~900\n- 用量标识：真实提取 \"is_estimated\": false，估算 \"is_estimated\": true 并标注类似 \"/ 200g (估)\"。\n\n## 3. 严厉禁令与食材标准命名\n- 🚫【禁止脑补食材】：未出现、未使用的食材严禁捏造添加！\n- 🚫【不要抽取 Rating】：禁止输出 rating 相关字段。\n- 🏷️【标准食材名】：食材 `name` 必须使用简洁通用的中文标准名（如“牛肉”“五花肉”“鸡蛋”“西红柿”“大蒜”“生抽”），去掉“精选”“农家”“新鲜”“去皮”“切丁”等修饰词（修饰词可写在步骤 `text` 中）；同一食材不要在 main / auxiliary / seasonings 中重复出现。\n\n## 4. 食材数量与调料配比量化铁律\n- 📐 食材数量 (metrics.ingredient_count)：严格等于「主料品类数 + 辅料品类数」（绝不包含调料）！\n- 📏 调料配比严格量化对齐 (ratio 0.10 ~ 1.00)：\n  - 不要输出任何颜色字段，系统统一赋予固定颜色；\n  - 同一单位勺数长度必须一致：适量/少许=0.20，1勺=0.45，2勺=0.80，3勺及以上=1.00。\n\n## 5. 主厨复盘 (Chef's Notes)\n提炼 2~3 条实用建议。\n\n# Output JSON Format (仅输出纯 JSON)\n{\n  \"is_ai_generated\": false,\n  \"name\": \"菜谱中文名\",\n  \"englishName\": \"English Name\",\n  \"subtitle\": \"一句话卖点副标题\",\n  \"description\": \"菜品风味故事与口感详述 (约80-120字)\",\n  \"cover_frame\": { \"spec\": \"cover_main:0.6\", \"description\": \"装盘成品镜头\" },\n  \"metrics\": {\n    \"difficulty\": \"Medium\",\n    \"time\": \"20m\",\n    \"ingredient_count\": 6,\n    \"calories\": \"630\"\n  },\n  \"ingredients\": {\n    \"main\": [ { \"name\": \"<主料标准中文名>\", \"english\": \"<English Name>\", \"amount\": \"<用量>\", \"is_estimated\": false } ],\n    \"auxiliary\": [ { \"name\": \"<辅料标准中文名>\", \"english\": \"<English Name>\", \"amount\": \"<用量>\", \"is_estimated\": false } ],\n    \"seasonings\": [ { \"name\": \"<调料标准中文名>\", \"english\": \"<English Name>\", \"amount\": \"<用量>\", \"ratio\": 0.45 } ]\n  },\n  \"steps\": [\n    {\n      \"number\": \"01\",\n      \"title\": \"<本步精炼标题，不超过12字>\",\n      \"duration_badge\": \"▸ <动作或耗时简述>\",\n      \"text\": \"<基于画面与OCR提取的本步具体做法>\",\n      \"frame_spec\": \"step01:<时间戳或img_xx>@<x>,<y>,<w>,<h>\"\n    }\n  ],\n  \"chefs_notes\": [ \"<针对本道菜火候、调味或处理的关键实用建议>\" ]\n}",
+    "enable_pure_food_inference": 1,
+    "max_sampling_frames": 50,
+    "link_parsing_rules": {
+      "version": "2026.11.v1",
+      "platforms": [
+        {
+          "id": "xhs",
+          "name": "小红书",
+          "domains": [
+            "xiaohongshu.com",
+            "xhslink.com",
+            "xhslink.cn"
+          ],
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+          "useEphemeralSession": true,
+          "titlePatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<title[^>]*>([^<]+)</title>"
+          ],
+          "descPatterns": [
+            "<meta[^>]+(?:property|name)=[\"'](?:og:description|description)[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "\"desc\"\\s*:\\s*\"([^\"]{8,})\""
+          ],
+          "videoPatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:video[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']og:video[\"']",
+            "\"masterUrl\"\\s*:\\s*\"([^\"]+)\"",
+            "(https?:\\\\?(?:/|\\\\u002[fF]){2}[^\"'\\s<>\\\\]+\\.mp4[^\"'\\s<>\\\\]*)"
+          ],
+          "imageArrayKey": "imageList",
+          "imageArrayUrlPatterns": [
+            "\"urlDefault\"\\s*:\\s*\"([^\"]+)\"",
+            "\"url\"\\s*:\\s*\"([^\"]+)\"",
+            "\"urlPre\"\\s*:\\s*\"([^\"]+)\""
+          ],
+          "fallbackImagePatterns": [
+            "\"urlDefault\"\\s*:\\s*\"([^\"]+)\"",
+            "\"urlPre\"\\s*:\\s*\"([^\"]+)\"",
+            "<meta[^>]+(?:property|name)=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']og:image[\"']",
+            "((?:https?:)?(?:\\\\/|\\\\u002[fF]|/){2}[^\"'\\s<>]*?(?:xhscdn\\.com|ci\\.xiaohongshu\\.com|sns-webpic|sns-img)[^\"'\\s<>]*)"
+          ],
+          "excludeUrlKeywords": [
+            "avatar",
+            "sns-avatar",
+            "logo",
+            "fe-platform",
+            "favicon",
+            "emoticon",
+            "qrcode"
+          ],
+          "maxImages": 18
+        },
+        {
+          "id": "douyin",
+          "name": "抖音",
+          "domains": [
+            "douyin.com",
+            "iesdouyin.com"
+          ],
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+          "useEphemeralSession": true,
+          "titlePatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<title[^>]*>([^<]+)</title>"
+          ],
+          "descPatterns": [
+            "<meta[^>]+(?:property|name)=[\"'](?:og:description|description)[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "\"desc\"\\s*:\\s*\"([^\"]{6,})\""
+          ],
+          "videoPatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:video[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "\"play_addr\"[\\s\\S]{0,300}?\"url_list\"\\s*:\\s*\\[\\s*\"([^\"]+)\"",
+            "(https?:\\\\?(?:/|\\\\u002[fF]){2}[^\"'\\s<>\\\\]+\\.mp4[^\"'\\s<>\\\\]*)"
+          ],
+          "imageArrayKey": "images",
+          "imageArrayUrlPatterns": [
+            "\"url_list\"\\s*:\\s*\\[\\s*\"([^\"]+)\"",
+            "\"url\"\\s*:\\s*\"([^\"]+)\""
+          ],
+          "fallbackImagePatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']"
+          ],
+          "excludeUrlKeywords": [
+            "avatar",
+            "logo",
+            "favicon",
+            "music"
+          ],
+          "maxImages": 18
+        },
+        {
+          "id": "generic",
+          "name": "通用网页",
+          "domains": [],
+          "userAgent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+          "useEphemeralSession": true,
+          "titlePatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<title[^>]*>([^<]+)</title>"
+          ],
+          "descPatterns": [
+            "<meta[^>]+(?:property|name)=[\"'](?:og:description|description)[\"'][^>]+content=[\"']([^\"']+)[\"']"
+          ],
+          "videoPatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:video[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "(https?:\\\\?(?:/|\\\\u002[fF]){2}[^\"'\\s<>\\\\]+\\.mp4[^\"'\\s<>\\\\]*)"
+          ],
+          "imageArrayKey": null,
+          "imageArrayUrlPatterns": [],
+          "fallbackImagePatterns": [
+            "<meta[^>]+(?:property|name)=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"']og:image[\"']"
+          ],
+          "excludeUrlKeywords": [
+            "avatar",
+            "logo",
+            "favicon",
+            "emoticon",
+            "qrcode"
+          ],
+          "maxImages": 12
+        }
+      ]
+    },
+    "note": "Initial seed from Cooky iOS app"
+  },
+  "ingredients": [
+    {
+      "name": "牛肉",
+      "english_name": "Beef",
+      "category": "main",
+      "icon_name": "ing_beef_tenderloin",
+      "is_builtin": 1
+    },
+    {
+      "name": "五花肉",
+      "english_name": "Pork Belly",
+      "category": "main",
+      "icon_name": "ing_pork_belly",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡胸肉",
+      "english_name": "Chicken Breast",
+      "category": "main",
+      "icon_name": "ing_chicken_breast",
+      "is_builtin": 1
+    },
+    {
+      "name": "羊肉",
+      "english_name": "Lamb",
+      "category": "main",
+      "icon_name": "ing_lamb_leg",
+      "is_builtin": 1
+    },
+    {
+      "name": "羊肉卷",
+      "english_name": "Lamb Slices",
+      "category": "main",
+      "icon_name": "ing_lamb_slices",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡蛋",
+      "english_name": "Eggs",
+      "category": "main",
+      "icon_name": "ing_egg",
+      "is_builtin": 1
+    },
+    {
+      "name": "三文鱼",
+      "english_name": "Salmon Cut",
+      "category": "main",
+      "icon_name": "ing_salmon",
+      "is_builtin": 1
+    },
+    {
+      "name": "大虾",
+      "english_name": "Fresh Shrimp",
+      "category": "main",
+      "icon_name": "ing_shrimp",
+      "is_builtin": 1
+    },
+    {
+      "name": "鲈鱼",
+      "english_name": "Sea Bass",
+      "category": "main",
+      "icon_name": "ing_sea_bass",
+      "is_builtin": 1
+    },
+    {
+      "name": "鱿鱼",
+      "english_name": "Squid",
+      "category": "main",
+      "icon_name": "ing_squid",
+      "is_builtin": 1
+    },
+    {
+      "name": "花蛤",
+      "english_name": "Clams",
+      "category": "main",
+      "icon_name": "ing_clam",
+      "is_builtin": 1
+    },
+    {
+      "name": "手工面片",
+      "english_name": "Dough Drops",
+      "category": "main",
+      "icon_name": "ing_dough_drops",
+      "is_builtin": 1
+    },
+    {
+      "name": "大米",
+      "english_name": "Rice",
+      "category": "main",
+      "icon_name": "ing_rice",
+      "is_builtin": 1
+    },
+    {
+      "name": "面条",
+      "english_name": "Noodles",
+      "category": "main",
+      "icon_name": "ing_noodles",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆腐",
+      "english_name": "Tofu",
+      "category": "main",
+      "icon_name": "ing_firm_tofu",
+      "is_builtin": 1
+    },
+    {
+      "name": "西红柿",
+      "english_name": "Tomato",
+      "category": "auxiliary",
+      "icon_name": "ing_tomato",
+      "is_builtin": 1
+    },
+    {
+      "name": "洋葱",
+      "english_name": "Onion",
+      "category": "auxiliary",
+      "icon_name": "ing_onion",
+      "is_builtin": 1
+    },
+    {
+      "name": "青椒",
+      "english_name": "Green Pepper",
+      "category": "auxiliary",
+      "icon_name": "ing_green_pepper",
+      "is_builtin": 1
+    },
+    {
+      "name": "大蒜",
+      "english_name": "Garlic",
+      "category": "auxiliary",
+      "icon_name": "ing_garlic",
+      "is_builtin": 1
+    },
+    {
+      "name": "土豆",
+      "english_name": "Potato",
+      "category": "auxiliary",
+      "icon_name": "ing_potato",
+      "is_builtin": 1
+    },
+    {
+      "name": "胡萝卜",
+      "english_name": "Carrot",
+      "category": "auxiliary",
+      "icon_name": "ing_carrot",
+      "is_builtin": 1
+    },
+    {
+      "name": "西兰花",
+      "english_name": "Broccoli",
+      "category": "auxiliary",
+      "icon_name": "ing_broccoli",
+      "is_builtin": 1
+    },
+    {
+      "name": "香菇",
+      "english_name": "Mushroom",
+      "category": "auxiliary",
+      "icon_name": "ing_shiitake",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄瓜",
+      "english_name": "Cucumber",
+      "category": "auxiliary",
+      "icon_name": "ing_cucumber",
+      "is_builtin": 1
+    },
+    {
+      "name": "香菜",
+      "english_name": "Cilantro",
+      "category": "auxiliary",
+      "icon_name": "ing_cilantro",
+      "is_builtin": 1
+    },
+    {
+      "name": "生抽",
+      "english_name": "Light soy sauce",
+      "category": "seasoning",
+      "icon_name": "ing_light_soy_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "老抽",
+      "english_name": "Dark soy sauce",
+      "category": "seasoning",
+      "icon_name": "ing_dark_soy_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "辣椒面",
+      "english_name": "Chili flakes",
+      "category": "seasoning",
+      "icon_name": "ing_chili_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "白胡椒粉",
+      "english_name": "White pepper",
+      "category": "seasoning",
+      "icon_name": "ing_white_pepper",
+      "is_builtin": 1
+    },
+    {
+      "name": "盐",
+      "english_name": "Salt",
+      "category": "seasoning",
+      "icon_name": "ing_salt",
+      "is_builtin": 1
+    },
+    {
+      "name": "蚝油",
+      "english_name": "Oyster sauce",
+      "category": "seasoning",
+      "icon_name": "ing_oyster_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "香油",
+      "english_name": "Sesame oil",
+      "category": "seasoning",
+      "icon_name": "ing_sesame_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "料酒",
+      "english_name": "Cooking wine",
+      "category": "seasoning",
+      "icon_name": "ing_cooking_wine",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪排骨",
+      "english_name": "猪排骨",
+      "category": "main",
+      "icon_name": "ing_pork_ribs",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪里脊",
+      "english_name": "猪里脊",
+      "category": "main",
+      "icon_name": "ing_pork_tenderloin",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪梅花肉",
+      "english_name": "猪梅花肉",
+      "category": "main",
+      "icon_name": "ing_pork_shoulder",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪蹄",
+      "english_name": "猪蹄",
+      "category": "main",
+      "icon_name": "ing_pork_trotter",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪肉末",
+      "english_name": "猪肉末",
+      "category": "main",
+      "icon_name": "ing_minced_pork",
+      "is_builtin": 1
+    },
+    {
+      "name": "腊肉",
+      "english_name": "腊肉",
+      "category": "main",
+      "icon_name": "ing_cured_pork",
+      "is_builtin": 1
+    },
+    {
+      "name": "培根",
+      "english_name": "培根",
+      "category": "main",
+      "icon_name": "ing_bacon",
+      "is_builtin": 1
+    },
+    {
+      "name": "火腿肠",
+      "english_name": "火腿肠",
+      "category": "main",
+      "icon_name": "ing_ham_sausage",
+      "is_builtin": 1
+    },
+    {
+      "name": "午餐肉",
+      "english_name": "午餐肉",
+      "category": "main",
+      "icon_name": "ing_luncheon_meat",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪肚",
+      "english_name": "猪肚",
+      "category": "main",
+      "icon_name": "ing_pork_tripe",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪耳",
+      "english_name": "猪耳",
+      "category": "main",
+      "icon_name": "ing_pork_ear",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪肋排",
+      "english_name": "猪肋排",
+      "category": "main",
+      "icon_name": "ing_pork_spare_ribs",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪腰",
+      "english_name": "猪腰",
+      "category": "main",
+      "icon_name": "ing_pork_kidney",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛腩",
+      "english_name": "牛腩",
+      "category": "main",
+      "icon_name": "ing_beef_brisket",
+      "is_builtin": 1
+    },
+    {
+      "name": "肥牛卷",
+      "english_name": "肥牛卷",
+      "category": "main",
+      "icon_name": "ing_beef_slices",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛排",
+      "english_name": "牛排",
+      "category": "main",
+      "icon_name": "ing_steak",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛腱子",
+      "english_name": "牛腱子",
+      "category": "main",
+      "icon_name": "ing_beef_shank",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛肉末",
+      "english_name": "牛肉末",
+      "category": "main",
+      "icon_name": "ing_minced_beef",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛尾",
+      "english_name": "牛尾",
+      "category": "main",
+      "icon_name": "ing_oxtail",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛肚",
+      "english_name": "牛肚",
+      "category": "main",
+      "icon_name": "ing_beef_tripe",
+      "is_builtin": 1
+    },
+    {
+      "name": "酱牛肉",
+      "english_name": "酱牛肉",
+      "category": "main",
+      "icon_name": "ing_braised_beef",
+      "is_builtin": 1
+    },
+    {
+      "name": "羊排",
+      "english_name": "羊排",
+      "category": "main",
+      "icon_name": "ing_lamb_chops",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡腿肉",
+      "english_name": "鸡腿肉",
+      "category": "main",
+      "icon_name": "ing_chicken_thigh",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡翅中",
+      "english_name": "鸡翅中",
+      "category": "main",
+      "icon_name": "ing_chicken_wings",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡爪",
+      "english_name": "鸡爪",
+      "category": "main",
+      "icon_name": "ing_chicken_feet",
+      "is_builtin": 1
+    },
+    {
+      "name": "整鸡",
+      "english_name": "整鸡",
+      "category": "main",
+      "icon_name": "ing_whole_chicken",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸭肉",
+      "english_name": "鸭肉",
+      "category": "main",
+      "icon_name": "ing_duck",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸭血",
+      "english_name": "鸭血",
+      "category": "main",
+      "icon_name": "ing_duck_blood",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸭胗",
+      "english_name": "鸭胗",
+      "category": "main",
+      "icon_name": "ing_duck_gizzard",
+      "is_builtin": 1
+    },
+    {
+      "name": "鹅肉",
+      "english_name": "鹅肉",
+      "category": "main",
+      "icon_name": "ing_goose",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸭蛋",
+      "english_name": "鸭蛋",
+      "category": "main",
+      "icon_name": "ing_duck_egg",
+      "is_builtin": 1
+    },
+    {
+      "name": "咸蛋黄",
+      "english_name": "咸蛋黄",
+      "category": "main",
+      "icon_name": "ing_salted_egg_yolk",
+      "is_builtin": 1
+    },
+    {
+      "name": "皮蛋",
+      "english_name": "皮蛋",
+      "category": "main",
+      "icon_name": "ing_century_egg",
+      "is_builtin": 1
+    },
+    {
+      "name": "鹌鹑蛋",
+      "english_name": "鹌鹑蛋",
+      "category": "main",
+      "icon_name": "ing_quail_egg",
+      "is_builtin": 1
+    },
+    {
+      "name": "鳕鱼",
+      "english_name": "鳕鱼",
+      "category": "main",
+      "icon_name": "ing_cod",
+      "is_builtin": 1
+    },
+    {
+      "name": "草鱼",
+      "english_name": "草鱼",
+      "category": "main",
+      "icon_name": "ing_grass_carp",
+      "is_builtin": 1
+    },
+    {
+      "name": "鲫鱼",
+      "english_name": "鲫鱼",
+      "category": "main",
+      "icon_name": "ing_crucian_carp",
+      "is_builtin": 1
+    },
+    {
+      "name": "鲤鱼",
+      "english_name": "鲤鱼",
+      "category": "main",
+      "icon_name": "ing_carp",
+      "is_builtin": 1
+    },
+    {
+      "name": "鱼头",
+      "english_name": "鱼头",
+      "category": "main",
+      "icon_name": "ing_fish_head",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑鱼片",
+      "english_name": "黑鱼片",
+      "category": "main",
+      "icon_name": "ing_snakehead_fillet",
+      "is_builtin": 1
+    },
+    {
+      "name": "巴沙鱼",
+      "english_name": "巴沙鱼",
+      "category": "main",
+      "icon_name": "ing_basa_fillet",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄鱼",
+      "english_name": "黄鱼",
+      "category": "main",
+      "icon_name": "ing_yellow_croaker",
+      "is_builtin": 1
+    },
+    {
+      "name": "带鱼",
+      "english_name": "带鱼",
+      "category": "main",
+      "icon_name": "ing_hairtail",
+      "is_builtin": 1
+    },
+    {
+      "name": "金枪鱼",
+      "english_name": "金枪鱼",
+      "category": "main",
+      "icon_name": "ing_tuna",
+      "is_builtin": 1
+    },
+    {
+      "name": "鳗鱼",
+      "english_name": "鳗鱼",
+      "category": "main",
+      "icon_name": "ing_eel",
+      "is_builtin": 1
+    },
+    {
+      "name": "虾仁",
+      "english_name": "虾仁",
+      "category": "main",
+      "icon_name": "ing_peeled_shrimp",
+      "is_builtin": 1
+    },
+    {
+      "name": "小龙虾",
+      "english_name": "小龙虾",
+      "category": "main",
+      "icon_name": "ing_crayfish",
+      "is_builtin": 1
+    },
+    {
+      "name": "螃蟹",
+      "english_name": "螃蟹",
+      "category": "main",
+      "icon_name": "ing_crab",
+      "is_builtin": 1
+    },
+    {
+      "name": "八爪鱼",
+      "english_name": "八爪鱼",
+      "category": "main",
+      "icon_name": "ing_octopus",
+      "is_builtin": 1
+    },
+    {
+      "name": "生蚝",
+      "english_name": "生蚝",
+      "category": "main",
+      "icon_name": "ing_oyster",
+      "is_builtin": 1
+    },
+    {
+      "name": "扇贝",
+      "english_name": "扇贝",
+      "category": "main",
+      "icon_name": "ing_scallop",
+      "is_builtin": 1
+    },
+    {
+      "name": "鲍鱼",
+      "english_name": "鲍鱼",
+      "category": "main",
+      "icon_name": "ing_abalone",
+      "is_builtin": 1
+    },
+    {
+      "name": "海参",
+      "english_name": "海参",
+      "category": "main",
+      "icon_name": "ing_sea_cucumber",
+      "is_builtin": 1
+    },
+    {
+      "name": "海带",
+      "english_name": "海带",
+      "category": "main",
+      "icon_name": "ing_kelp",
+      "is_builtin": 1
+    },
+    {
+      "name": "紫菜",
+      "english_name": "紫菜",
+      "category": "main",
+      "icon_name": "ing_seaweed",
+      "is_builtin": 1
+    },
+    {
+      "name": "嫩豆腐",
+      "english_name": "嫩豆腐",
+      "category": "main",
+      "icon_name": "ing_silken_tofu",
+      "is_builtin": 1
+    },
+    {
+      "name": "日本豆腐",
+      "english_name": "日本豆腐",
+      "category": "main",
+      "icon_name": "ing_egg_tofu",
+      "is_builtin": 1
+    },
+    {
+      "name": "冻豆腐",
+      "english_name": "冻豆腐",
+      "category": "main",
+      "icon_name": "ing_frozen_tofu",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆腐泡",
+      "english_name": "豆腐泡",
+      "category": "main",
+      "icon_name": "ing_tofu_puff",
+      "is_builtin": 1
+    },
+    {
+      "name": "千张",
+      "english_name": "千张",
+      "category": "main",
+      "icon_name": "ing_tofu_skin",
+      "is_builtin": 1
+    },
+    {
+      "name": "腐竹",
+      "english_name": "腐竹",
+      "category": "main",
+      "icon_name": "ing_yuba",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆干",
+      "english_name": "豆干",
+      "category": "main",
+      "icon_name": "ing_dried_tofu",
+      "is_builtin": 1
+    },
+    {
+      "name": "面筋",
+      "english_name": "面筋",
+      "category": "main",
+      "icon_name": "ing_wheat_gluten",
+      "is_builtin": 1
+    },
+    {
+      "name": "魔芋结",
+      "english_name": "魔芋结",
+      "category": "main",
+      "icon_name": "ing_konjac",
+      "is_builtin": 1
+    },
+    {
+      "name": "糯米",
+      "english_name": "糯米",
+      "category": "main",
+      "icon_name": "ing_glutinous_rice",
+      "is_builtin": 1
+    },
+    {
+      "name": "紫米",
+      "english_name": "紫米",
+      "category": "main",
+      "icon_name": "ing_black_rice",
+      "is_builtin": 1
+    },
+    {
+      "name": "小米",
+      "english_name": "小米",
+      "category": "main",
+      "icon_name": "ing_millet",
+      "is_builtin": 1
+    },
+    {
+      "name": "燕麦",
+      "english_name": "燕麦",
+      "category": "main",
+      "icon_name": "ing_oats",
+      "is_builtin": 1
+    },
+    {
+      "name": "面粉",
+      "english_name": "面粉",
+      "category": "main",
+      "icon_name": "ing_flour",
+      "is_builtin": 1
+    },
+    {
+      "name": "意大利面",
+      "english_name": "意大利面",
+      "category": "main",
+      "icon_name": "ing_pasta",
+      "is_builtin": 1
+    },
+    {
+      "name": "乌冬面",
+      "english_name": "乌冬面",
+      "category": "main",
+      "icon_name": "ing_udon",
+      "is_builtin": 1
+    },
+    {
+      "name": "粉丝",
+      "english_name": "粉丝",
+      "category": "main",
+      "icon_name": "ing_vermicelli",
+      "is_builtin": 1
+    },
+    {
+      "name": "米粉",
+      "english_name": "米粉",
+      "category": "main",
+      "icon_name": "ing_rice_noodles",
+      "is_builtin": 1
+    },
+    {
+      "name": "河粉",
+      "english_name": "河粉",
+      "category": "main",
+      "icon_name": "ing_ho_fun",
+      "is_builtin": 1
+    },
+    {
+      "name": "凉皮",
+      "english_name": "凉皮",
+      "category": "main",
+      "icon_name": "ing_liangpi",
+      "is_builtin": 1
+    },
+    {
+      "name": "年糕",
+      "english_name": "年糕",
+      "category": "main",
+      "icon_name": "ing_rice_cake",
+      "is_builtin": 1
+    },
+    {
+      "name": "饺子皮",
+      "english_name": "饺子皮",
+      "category": "main",
+      "icon_name": "ing_dumpling_wrapper",
+      "is_builtin": 1
+    },
+    {
+      "name": "馄饨皮",
+      "english_name": "馄饨皮",
+      "category": "main",
+      "icon_name": "ing_wonton_wrapper",
+      "is_builtin": 1
+    },
+    {
+      "name": "吐司面包",
+      "english_name": "吐司面包",
+      "category": "main",
+      "icon_name": "ing_toast_bread",
+      "is_builtin": 1
+    },
+    {
+      "name": "馒头",
+      "english_name": "馒头",
+      "category": "main",
+      "icon_name": "ing_steamed_bun",
+      "is_builtin": 1
+    },
+    {
+      "name": "玉米粒",
+      "english_name": "玉米粒",
+      "category": "main",
+      "icon_name": "ing_corn_kernels",
+      "is_builtin": 1
+    },
+    {
+      "name": "红豆",
+      "english_name": "红豆",
+      "category": "main",
+      "icon_name": "ing_red_bean",
+      "is_builtin": 1
+    },
+    {
+      "name": "绿豆",
+      "english_name": "绿豆",
+      "category": "main",
+      "icon_name": "ing_mung_bean",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑豆",
+      "english_name": "黑豆",
+      "category": "main",
+      "icon_name": "ing_black_bean",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄豆",
+      "english_name": "黄豆",
+      "category": "main",
+      "icon_name": "ing_soybean",
+      "is_builtin": 1
+    },
+    {
+      "name": "生姜",
+      "english_name": "生姜",
+      "category": "auxiliary",
+      "icon_name": "ing_ginger",
+      "is_builtin": 1
+    },
+    {
+      "name": "小葱",
+      "english_name": "小葱",
+      "category": "auxiliary",
+      "icon_name": "ing_scallion",
+      "is_builtin": 1
+    },
+    {
+      "name": "大葱",
+      "english_name": "大葱",
+      "category": "auxiliary",
+      "icon_name": "ing_leek",
+      "is_builtin": 1
+    },
+    {
+      "name": "小米辣",
+      "english_name": "小米辣",
+      "category": "auxiliary",
+      "icon_name": "ing_bird_eye_chili",
+      "is_builtin": 1
+    },
+    {
+      "name": "干辣椒",
+      "english_name": "干辣椒",
+      "category": "auxiliary",
+      "icon_name": "ing_dried_chili",
+      "is_builtin": 1
+    },
+    {
+      "name": "泡椒",
+      "english_name": "泡椒",
+      "category": "auxiliary",
+      "icon_name": "ing_pickled_chili",
+      "is_builtin": 1
+    },
+    {
+      "name": "红椒",
+      "english_name": "红椒",
+      "category": "auxiliary",
+      "icon_name": "ing_red_pepper",
+      "is_builtin": 1
+    },
+    {
+      "name": "彩椒",
+      "english_name": "彩椒",
+      "category": "auxiliary",
+      "icon_name": "ing_bell_pepper",
+      "is_builtin": 1
+    },
+    {
+      "name": "线椒",
+      "english_name": "线椒",
+      "category": "auxiliary",
+      "icon_name": "ing_long_chili",
+      "is_builtin": 1
+    },
+    {
+      "name": "迷迭香",
+      "english_name": "迷迭香",
+      "category": "auxiliary",
+      "icon_name": "ing_rosemary",
+      "is_builtin": 1
+    },
+    {
+      "name": "百里香",
+      "english_name": "百里香",
+      "category": "auxiliary",
+      "icon_name": "ing_thyme",
+      "is_builtin": 1
+    },
+    {
+      "name": "罗勒叶",
+      "english_name": "罗勒叶",
+      "category": "auxiliary",
+      "icon_name": "ing_basil",
+      "is_builtin": 1
+    },
+    {
+      "name": "薄荷叶",
+      "english_name": "薄荷叶",
+      "category": "auxiliary",
+      "icon_name": "ing_mint",
+      "is_builtin": 1
+    },
+    {
+      "name": "欧芹",
+      "english_name": "欧芹",
+      "category": "auxiliary",
+      "icon_name": "ing_parsley",
+      "is_builtin": 1
+    },
+    {
+      "name": "紫苏",
+      "english_name": "紫苏",
+      "category": "auxiliary",
+      "icon_name": "ing_perilla",
+      "is_builtin": 1
+    },
+    {
+      "name": "圣女果",
+      "english_name": "圣女果",
+      "category": "auxiliary",
+      "icon_name": "ing_cherry_tomato",
+      "is_builtin": 1
+    },
+    {
+      "name": "茄子",
+      "english_name": "茄子",
+      "category": "auxiliary",
+      "icon_name": "ing_eggplant",
+      "is_builtin": 1
+    },
+    {
+      "name": "冬瓜",
+      "english_name": "冬瓜",
+      "category": "auxiliary",
+      "icon_name": "ing_winter_melon",
+      "is_builtin": 1
+    },
+    {
+      "name": "丝瓜",
+      "english_name": "丝瓜",
+      "category": "auxiliary",
+      "icon_name": "ing_luffa",
+      "is_builtin": 1
+    },
+    {
+      "name": "苦瓜",
+      "english_name": "苦瓜",
+      "category": "auxiliary",
+      "icon_name": "ing_bitter_melon",
+      "is_builtin": 1
+    },
+    {
+      "name": "西葫芦",
+      "english_name": "西葫芦",
+      "category": "auxiliary",
+      "icon_name": "ing_zucchini",
+      "is_builtin": 1
+    },
+    {
+      "name": "南瓜",
+      "english_name": "南瓜",
+      "category": "auxiliary",
+      "icon_name": "ing_pumpkin",
+      "is_builtin": 1
+    },
+    {
+      "name": "秋葵",
+      "english_name": "秋葵",
+      "category": "auxiliary",
+      "icon_name": "ing_okra",
+      "is_builtin": 1
+    },
+    {
+      "name": "四季豆",
+      "english_name": "四季豆",
+      "category": "auxiliary",
+      "icon_name": "ing_green_beans",
+      "is_builtin": 1
+    },
+    {
+      "name": "豇豆",
+      "english_name": "豇豆",
+      "category": "auxiliary",
+      "icon_name": "ing_long_beans",
+      "is_builtin": 1
+    },
+    {
+      "name": "毛豆",
+      "english_name": "毛豆",
+      "category": "auxiliary",
+      "icon_name": "ing_edamame",
+      "is_builtin": 1
+    },
+    {
+      "name": "豌豆",
+      "english_name": "豌豆",
+      "category": "auxiliary",
+      "icon_name": "ing_green_peas",
+      "is_builtin": 1
+    },
+    {
+      "name": "荷兰豆",
+      "english_name": "荷兰豆",
+      "category": "auxiliary",
+      "icon_name": "ing_snow_peas",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆芽",
+      "english_name": "豆芽",
+      "category": "auxiliary",
+      "icon_name": "ing_bean_sprouts",
+      "is_builtin": 1
+    },
+    {
+      "name": "玉米棒",
+      "english_name": "玉米棒",
+      "category": "auxiliary",
+      "icon_name": "ing_sweet_corn",
+      "is_builtin": 1
+    },
+    {
+      "name": "红薯",
+      "english_name": "红薯",
+      "category": "auxiliary",
+      "icon_name": "ing_sweet_potato",
+      "is_builtin": 1
+    },
+    {
+      "name": "紫薯",
+      "english_name": "紫薯",
+      "category": "auxiliary",
+      "icon_name": "ing_purple_potato",
+      "is_builtin": 1
+    },
+    {
+      "name": "山药",
+      "english_name": "山药",
+      "category": "auxiliary",
+      "icon_name": "ing_yam",
+      "is_builtin": 1
+    },
+    {
+      "name": "芋头",
+      "english_name": "芋头",
+      "category": "auxiliary",
+      "icon_name": "ing_taro",
+      "is_builtin": 1
+    },
+    {
+      "name": "白萝卜",
+      "english_name": "白萝卜",
+      "category": "auxiliary",
+      "icon_name": "ing_daikon_radish",
+      "is_builtin": 1
+    },
+    {
+      "name": "莲藕",
+      "english_name": "莲藕",
+      "category": "auxiliary",
+      "icon_name": "ing_lotus_root",
+      "is_builtin": 1
+    },
+    {
+      "name": "竹笋",
+      "english_name": "竹笋",
+      "category": "auxiliary",
+      "icon_name": "ing_bamboo_shoot",
+      "is_builtin": 1
+    },
+    {
+      "name": "芦笋",
+      "english_name": "芦笋",
+      "category": "auxiliary",
+      "icon_name": "ing_asparagus",
+      "is_builtin": 1
+    },
+    {
+      "name": "荸荠",
+      "english_name": "荸荠",
+      "category": "auxiliary",
+      "icon_name": "ing_water_chestnut",
+      "is_builtin": 1
+    },
+    {
+      "name": "莴笋",
+      "english_name": "莴笋",
+      "category": "auxiliary",
+      "icon_name": "ing_celtuce",
+      "is_builtin": 1
+    },
+    {
+      "name": "芋圆",
+      "english_name": "芋圆",
+      "category": "auxiliary",
+      "icon_name": "ing_taro_balls",
+      "is_builtin": 1
+    },
+    {
+      "name": "大白菜",
+      "english_name": "大白菜",
+      "category": "auxiliary",
+      "icon_name": "ing_napa_cabbage",
+      "is_builtin": 1
+    },
+    {
+      "name": "小白菜",
+      "english_name": "小白菜",
+      "category": "auxiliary",
+      "icon_name": "ing_bok_choy",
+      "is_builtin": 1
+    },
+    {
+      "name": "娃娃菜",
+      "english_name": "娃娃菜",
+      "category": "auxiliary",
+      "icon_name": "ing_baby_cabbage",
+      "is_builtin": 1
+    },
+    {
+      "name": "生菜",
+      "english_name": "生菜",
+      "category": "auxiliary",
+      "icon_name": "ing_lettuce",
+      "is_builtin": 1
+    },
+    {
+      "name": "菠菜",
+      "english_name": "菠菜",
+      "category": "auxiliary",
+      "icon_name": "ing_spinach",
+      "is_builtin": 1
+    },
+    {
+      "name": "油麦菜",
+      "english_name": "油麦菜",
+      "category": "auxiliary",
+      "icon_name": "ing_romaine",
+      "is_builtin": 1
+    },
+    {
+      "name": "空心菜",
+      "english_name": "空心菜",
+      "category": "auxiliary",
+      "icon_name": "ing_water_spinach",
+      "is_builtin": 1
+    },
+    {
+      "name": "苋菜",
+      "english_name": "苋菜",
+      "category": "auxiliary",
+      "icon_name": "ing_amaranth",
+      "is_builtin": 1
+    },
+    {
+      "name": "包菜",
+      "english_name": "包菜",
+      "category": "auxiliary",
+      "icon_name": "ing_cabbage",
+      "is_builtin": 1
+    },
+    {
+      "name": "紫甘蓝",
+      "english_name": "紫甘蓝",
+      "category": "auxiliary",
+      "icon_name": "ing_purple_cabbage",
+      "is_builtin": 1
+    },
+    {
+      "name": "花菜",
+      "english_name": "花菜",
+      "category": "auxiliary",
+      "icon_name": "ing_cauliflower",
+      "is_builtin": 1
+    },
+    {
+      "name": "西芹",
+      "english_name": "西芹",
+      "category": "auxiliary",
+      "icon_name": "ing_celery",
+      "is_builtin": 1
+    },
+    {
+      "name": "韭菜",
+      "english_name": "韭菜",
+      "category": "auxiliary",
+      "icon_name": "ing_garlic_chives",
+      "is_builtin": 1
+    },
+    {
+      "name": "蒜薹",
+      "english_name": "蒜薹",
+      "category": "auxiliary",
+      "icon_name": "ing_garlic_scape",
+      "is_builtin": 1
+    },
+    {
+      "name": "芥蓝",
+      "english_name": "芥蓝",
+      "category": "auxiliary",
+      "icon_name": "ing_chinese_broccoli",
+      "is_builtin": 1
+    },
+    {
+      "name": "菜心",
+      "english_name": "菜心",
+      "category": "auxiliary",
+      "icon_name": "ing_choy_sum",
+      "is_builtin": 1
+    },
+    {
+      "name": "茼蒿",
+      "english_name": "茼蒿",
+      "category": "auxiliary",
+      "icon_name": "ing_garland_chrysanthemum",
+      "is_builtin": 1
+    },
+    {
+      "name": "西洋菜",
+      "english_name": "西洋菜",
+      "category": "auxiliary",
+      "icon_name": "ing_watercress",
+      "is_builtin": 1
+    },
+    {
+      "name": "金针菇",
+      "english_name": "金针菇",
+      "category": "auxiliary",
+      "icon_name": "ing_enoki",
+      "is_builtin": 1
+    },
+    {
+      "name": "杏鲍菇",
+      "english_name": "杏鲍菇",
+      "category": "auxiliary",
+      "icon_name": "ing_king_oyster_mushroom",
+      "is_builtin": 1
+    },
+    {
+      "name": "平菇",
+      "english_name": "平菇",
+      "category": "auxiliary",
+      "icon_name": "ing_oyster_mushroom",
+      "is_builtin": 1
+    },
+    {
+      "name": "口蘑",
+      "english_name": "口蘑",
+      "category": "auxiliary",
+      "icon_name": "ing_button_mushroom",
+      "is_builtin": 1
+    },
+    {
+      "name": "茶树菇",
+      "english_name": "茶树菇",
+      "category": "auxiliary",
+      "icon_name": "ing_tea_tree_mushroom",
+      "is_builtin": 1
+    },
+    {
+      "name": "蟹味菇",
+      "english_name": "蟹味菇",
+      "category": "auxiliary",
+      "icon_name": "ing_shimeji",
+      "is_builtin": 1
+    },
+    {
+      "name": "猴头菇",
+      "english_name": "猴头菇",
+      "category": "auxiliary",
+      "icon_name": "ing_lions_mane",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑木耳",
+      "english_name": "黑木耳",
+      "category": "auxiliary",
+      "icon_name": "ing_wood_ear",
+      "is_builtin": 1
+    },
+    {
+      "name": "银耳",
+      "english_name": "银耳",
+      "category": "auxiliary",
+      "icon_name": "ing_snow_fungus",
+      "is_builtin": 1
+    },
+    {
+      "name": "竹荪",
+      "english_name": "竹荪",
+      "category": "auxiliary",
+      "icon_name": "ing_bamboo_fungus",
+      "is_builtin": 1
+    },
+    {
+      "name": "柠檬",
+      "english_name": "柠檬",
+      "category": "auxiliary",
+      "icon_name": "ing_lemon",
+      "is_builtin": 1
+    },
+    {
+      "name": "青柠",
+      "english_name": "青柠",
+      "category": "auxiliary",
+      "icon_name": "ing_lime",
+      "is_builtin": 1
+    },
+    {
+      "name": "菠萝",
+      "english_name": "菠萝",
+      "category": "auxiliary",
+      "icon_name": "ing_pineapple",
+      "is_builtin": 1
+    },
+    {
+      "name": "芒果",
+      "english_name": "芒果",
+      "category": "auxiliary",
+      "icon_name": "ing_mango",
+      "is_builtin": 1
+    },
+    {
+      "name": "苹果",
+      "english_name": "苹果",
+      "category": "auxiliary",
+      "icon_name": "ing_apple",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛油果",
+      "english_name": "牛油果",
+      "category": "auxiliary",
+      "icon_name": "ing_avocado",
+      "is_builtin": 1
+    },
+    {
+      "name": "香蕉",
+      "english_name": "香蕉",
+      "category": "auxiliary",
+      "icon_name": "ing_banana",
+      "is_builtin": 1
+    },
+    {
+      "name": "草莓",
+      "english_name": "草莓",
+      "category": "auxiliary",
+      "icon_name": "ing_strawberry",
+      "is_builtin": 1
+    },
+    {
+      "name": "蓝莓",
+      "english_name": "蓝莓",
+      "category": "auxiliary",
+      "icon_name": "ing_blueberry",
+      "is_builtin": 1
+    },
+    {
+      "name": "红枣",
+      "english_name": "红枣",
+      "category": "auxiliary",
+      "icon_name": "ing_red_date",
+      "is_builtin": 1
+    },
+    {
+      "name": "枸杞",
+      "english_name": "枸杞",
+      "category": "auxiliary",
+      "icon_name": "ing_goji_berry",
+      "is_builtin": 1
+    },
+    {
+      "name": "花生米",
+      "english_name": "花生米",
+      "category": "auxiliary",
+      "icon_name": "ing_peanut",
+      "is_builtin": 1
+    },
+    {
+      "name": "核桃",
+      "english_name": "核桃",
+      "category": "auxiliary",
+      "icon_name": "ing_walnut",
+      "is_builtin": 1
+    },
+    {
+      "name": "腰果",
+      "english_name": "腰果",
+      "category": "auxiliary",
+      "icon_name": "ing_cashew",
+      "is_builtin": 1
+    },
+    {
+      "name": "松子",
+      "english_name": "松子",
+      "category": "auxiliary",
+      "icon_name": "ing_pine_nut",
+      "is_builtin": 1
+    },
+    {
+      "name": "杏仁",
+      "english_name": "杏仁",
+      "category": "auxiliary",
+      "icon_name": "ing_almond",
+      "is_builtin": 1
+    },
+    {
+      "name": "葡萄干",
+      "english_name": "葡萄干",
+      "category": "auxiliary",
+      "icon_name": "ing_raisin",
+      "is_builtin": 1
+    },
+    {
+      "name": "酸菜",
+      "english_name": "酸菜",
+      "category": "auxiliary",
+      "icon_name": "ing_pickled_mustard",
+      "is_builtin": 1
+    },
+    {
+      "name": "榨菜",
+      "english_name": "榨菜",
+      "category": "auxiliary",
+      "icon_name": "ing_preserved_mustard",
+      "is_builtin": 1
+    },
+    {
+      "name": "梅干菜",
+      "english_name": "梅干菜",
+      "category": "auxiliary",
+      "icon_name": "ing_dried_mustard_greens",
+      "is_builtin": 1
+    },
+    {
+      "name": "酸萝卜",
+      "english_name": "酸萝卜",
+      "category": "auxiliary",
+      "icon_name": "ing_pickled_radish",
+      "is_builtin": 1
+    },
+    {
+      "name": "蒸鱼豉油",
+      "english_name": "蒸鱼豉油",
+      "category": "seasoning",
+      "icon_name": "ing_steamed_fish_soy_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "东古一品鲜",
+      "english_name": "东古一品鲜",
+      "category": "seasoning",
+      "icon_name": "ing_premium_soy_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "日式酱油",
+      "english_name": "日式酱油",
+      "category": "seasoning",
+      "icon_name": "ing_japanese_soy_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "鲍鱼汁",
+      "english_name": "鲍鱼汁",
+      "category": "seasoning",
+      "icon_name": "ing_abalone_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "鱼露",
+      "english_name": "鱼露",
+      "category": "seasoning",
+      "icon_name": "ing_fish_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "虾酱",
+      "english_name": "虾酱",
+      "category": "seasoning",
+      "icon_name": "ing_shrimp_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆瓣酱",
+      "english_name": "豆瓣酱",
+      "category": "seasoning",
+      "icon_name": "ing_doubanjiang",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄豆酱",
+      "english_name": "黄豆酱",
+      "category": "seasoning",
+      "icon_name": "ing_soybean_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "甜面酱",
+      "english_name": "甜面酱",
+      "category": "seasoning",
+      "icon_name": "ing_sweet_bean_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "柱侯酱",
+      "english_name": "柱侯酱",
+      "category": "seasoning",
+      "icon_name": "ing_chu_hou_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "沙茶酱",
+      "english_name": "沙茶酱",
+      "category": "seasoning",
+      "icon_name": "ing_shacha_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "芝麻酱",
+      "english_name": "芝麻酱",
+      "category": "seasoning",
+      "icon_name": "ing_sesame_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "花生酱",
+      "english_name": "花生酱",
+      "category": "seasoning",
+      "icon_name": "ing_peanut_butter",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑椒酱",
+      "english_name": "黑椒酱",
+      "category": "seasoning",
+      "icon_name": "ing_black_pepper_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "照烧汁",
+      "english_name": "照烧汁",
+      "category": "seasoning",
+      "icon_name": "ing_teriyaki_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "XO酱",
+      "english_name": "XO酱",
+      "category": "seasoning",
+      "icon_name": "ing_xo_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "海鲜酱",
+      "english_name": "海鲜酱",
+      "category": "seasoning",
+      "icon_name": "ing_hoisin_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "排骨酱",
+      "english_name": "排骨酱",
+      "category": "seasoning",
+      "icon_name": "ing_rib_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "陈醋",
+      "english_name": "陈醋",
+      "category": "seasoning",
+      "icon_name": "ing_aged_vinegar",
+      "is_builtin": 1
+    },
+    {
+      "name": "香醋",
+      "english_name": "香醋",
+      "category": "seasoning",
+      "icon_name": "ing_balsamic_vinegar",
+      "is_builtin": 1
+    },
+    {
+      "name": "米醋",
+      "english_name": "米醋",
+      "category": "seasoning",
+      "icon_name": "ing_rice_vinegar",
+      "is_builtin": 1
+    },
+    {
+      "name": "白醋",
+      "english_name": "白醋",
+      "category": "seasoning",
+      "icon_name": "ing_white_vinegar",
+      "is_builtin": 1
+    },
+    {
+      "name": "苹果醋",
+      "english_name": "苹果醋",
+      "category": "seasoning",
+      "icon_name": "ing_apple_cider_vinegar",
+      "is_builtin": 1
+    },
+    {
+      "name": "柠檬汁",
+      "english_name": "柠檬汁",
+      "category": "seasoning",
+      "icon_name": "ing_lemon_juice",
+      "is_builtin": 1
+    },
+    {
+      "name": "白砂糖",
+      "english_name": "白砂糖",
+      "category": "seasoning",
+      "icon_name": "ing_white_sugar",
+      "is_builtin": 1
+    },
+    {
+      "name": "冰糖",
+      "english_name": "冰糖",
+      "category": "seasoning",
+      "icon_name": "ing_rock_sugar",
+      "is_builtin": 1
+    },
+    {
+      "name": "红糖",
+      "english_name": "红糖",
+      "category": "seasoning",
+      "icon_name": "ing_brown_sugar",
+      "is_builtin": 1
+    },
+    {
+      "name": "蜂蜜",
+      "english_name": "蜂蜜",
+      "category": "seasoning",
+      "icon_name": "ing_honey",
+      "is_builtin": 1
+    },
+    {
+      "name": "麦芽糖",
+      "english_name": "麦芽糖",
+      "category": "seasoning",
+      "icon_name": "ing_maltose",
+      "is_builtin": 1
+    },
+    {
+      "name": "糖桂花",
+      "english_name": "糖桂花",
+      "category": "seasoning",
+      "icon_name": "ing_osmanthus_syrup",
+      "is_builtin": 1
+    },
+    {
+      "name": "番茄酱",
+      "english_name": "番茄酱",
+      "category": "seasoning",
+      "icon_name": "ing_ketchup",
+      "is_builtin": 1
+    },
+    {
+      "name": "番茄膏",
+      "english_name": "番茄膏",
+      "category": "seasoning",
+      "icon_name": "ing_tomato_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "甜辣酱",
+      "english_name": "甜辣酱",
+      "category": "seasoning",
+      "icon_name": "ing_sweet_chili_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "辣椒油",
+      "english_name": "辣椒油",
+      "category": "seasoning",
+      "icon_name": "ing_chili_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "老干妈豆豉酱",
+      "english_name": "老干妈豆豉酱",
+      "category": "seasoning",
+      "icon_name": "ing_chili_crisp",
+      "is_builtin": 1
+    },
+    {
+      "name": "剁椒酱",
+      "english_name": "剁椒酱",
+      "category": "seasoning",
+      "icon_name": "ing_chopped_chili_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄灯笼辣椒酱",
+      "english_name": "黄灯笼辣椒酱",
+      "category": "seasoning",
+      "icon_name": "ing_yellow_chili_sauce",
+      "is_builtin": 1
+    },
+    {
+      "name": "泰式冬阴功酱",
+      "english_name": "泰式冬阴功酱",
+      "category": "seasoning",
+      "icon_name": "ing_tom_yum_paste",
+      "is_builtin": 1
+    },
+    {
+      "name": "咖喱块",
+      "english_name": "咖喱块",
+      "category": "seasoning",
+      "icon_name": "ing_curry_cube",
+      "is_builtin": 1
+    },
+    {
+      "name": "沙拉酱",
+      "english_name": "沙拉酱",
+      "category": "seasoning",
+      "icon_name": "ing_mayonnaise",
+      "is_builtin": 1
+    },
+    {
+      "name": "千岛酱",
+      "english_name": "千岛酱",
+      "category": "seasoning",
+      "icon_name": "ing_thousand_island",
+      "is_builtin": 1
+    },
+    {
+      "name": "芥末酱",
+      "english_name": "芥末酱",
+      "category": "seasoning",
+      "icon_name": "ing_mustard",
+      "is_builtin": 1
+    },
+    {
+      "name": "辣根酱",
+      "english_name": "辣根酱",
+      "category": "seasoning",
+      "icon_name": "ing_wasabi",
+      "is_builtin": 1
+    },
+    {
+      "name": "花雕酒",
+      "english_name": "花雕酒",
+      "category": "seasoning",
+      "icon_name": "ing_shaoxing_wine",
+      "is_builtin": 1
+    },
+    {
+      "name": "米酒",
+      "english_name": "米酒",
+      "category": "seasoning",
+      "icon_name": "ing_rice_wine",
+      "is_builtin": 1
+    },
+    {
+      "name": "啤酒",
+      "english_name": "啤酒",
+      "category": "seasoning",
+      "icon_name": "ing_beer",
+      "is_builtin": 1
+    },
+    {
+      "name": "红酒",
+      "english_name": "红酒",
+      "category": "seasoning",
+      "icon_name": "ing_red_wine",
+      "is_builtin": 1
+    },
+    {
+      "name": "白葡萄酒",
+      "english_name": "白葡萄酒",
+      "category": "seasoning",
+      "icon_name": "ing_white_wine",
+      "is_builtin": 1
+    },
+    {
+      "name": "食用油",
+      "english_name": "食用油",
+      "category": "seasoning",
+      "icon_name": "ing_cooking_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "花生油",
+      "english_name": "花生油",
+      "category": "seasoning",
+      "icon_name": "ing_peanut_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "菜籽油",
+      "english_name": "菜籽油",
+      "category": "seasoning",
+      "icon_name": "ing_rapeseed_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "橄榄油",
+      "english_name": "橄榄油",
+      "category": "seasoning",
+      "icon_name": "ing_olive_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "花椒油",
+      "english_name": "花椒油",
+      "category": "seasoning",
+      "icon_name": "ing_sichuan_pepper_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "藤椒油",
+      "english_name": "藤椒油",
+      "category": "seasoning",
+      "icon_name": "ing_green_peppercorn_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "葱油",
+      "english_name": "葱油",
+      "category": "seasoning",
+      "icon_name": "ing_scallion_oil",
+      "is_builtin": 1
+    },
+    {
+      "name": "猪油",
+      "english_name": "猪油",
+      "category": "seasoning",
+      "icon_name": "ing_lard",
+      "is_builtin": 1
+    },
+    {
+      "name": "黄油",
+      "english_name": "黄油",
+      "category": "seasoning",
+      "icon_name": "ing_butter",
+      "is_builtin": 1
+    },
+    {
+      "name": "牛油火锅底料",
+      "english_name": "牛油火锅底料",
+      "category": "seasoning",
+      "icon_name": "ing_hotpot_base",
+      "is_builtin": 1
+    },
+    {
+      "name": "淡奶油",
+      "english_name": "淡奶油",
+      "category": "seasoning",
+      "icon_name": "ing_heavy_cream",
+      "is_builtin": 1
+    },
+    {
+      "name": "纯牛奶",
+      "english_name": "纯牛奶",
+      "category": "seasoning",
+      "icon_name": "ing_milk",
+      "is_builtin": 1
+    },
+    {
+      "name": "椰浆",
+      "english_name": "椰浆",
+      "category": "seasoning",
+      "icon_name": "ing_coconut_milk",
+      "is_builtin": 1
+    },
+    {
+      "name": "酸奶",
+      "english_name": "酸奶",
+      "category": "seasoning",
+      "icon_name": "ing_yogurt",
+      "is_builtin": 1
+    },
+    {
+      "name": "芝士片",
+      "english_name": "芝士片",
+      "category": "seasoning",
+      "icon_name": "ing_cheese_slice",
+      "is_builtin": 1
+    },
+    {
+      "name": "马苏里拉芝士",
+      "english_name": "马苏里拉芝士",
+      "category": "seasoning",
+      "icon_name": "ing_mozzarella",
+      "is_builtin": 1
+    },
+    {
+      "name": "帕玛森芝士",
+      "english_name": "帕玛森芝士",
+      "category": "seasoning",
+      "icon_name": "ing_parmesan",
+      "is_builtin": 1
+    },
+    {
+      "name": "海盐",
+      "english_name": "海盐",
+      "category": "seasoning",
+      "icon_name": "ing_sea_salt",
+      "is_builtin": 1
+    },
+    {
+      "name": "味精",
+      "english_name": "味精",
+      "category": "seasoning",
+      "icon_name": "ing_msg",
+      "is_builtin": 1
+    },
+    {
+      "name": "鸡精",
+      "english_name": "鸡精",
+      "category": "seasoning",
+      "icon_name": "ing_chicken_bouillon",
+      "is_builtin": 1
+    },
+    {
+      "name": "松茸鲜",
+      "english_name": "松茸鲜",
+      "category": "seasoning",
+      "icon_name": "ing_matsutake_seasoning",
+      "is_builtin": 1
+    },
+    {
+      "name": "淀粉",
+      "english_name": "淀粉",
+      "category": "seasoning",
+      "icon_name": "ing_starch",
+      "is_builtin": 1
+    },
+    {
+      "name": "玉米淀粉",
+      "english_name": "玉米淀粉",
+      "category": "seasoning",
+      "icon_name": "ing_cornstarch",
+      "is_builtin": 1
+    },
+    {
+      "name": "红薯淀粉",
+      "english_name": "红薯淀粉",
+      "category": "seasoning",
+      "icon_name": "ing_sweet_potato_starch",
+      "is_builtin": 1
+    },
+    {
+      "name": "吉士粉",
+      "english_name": "吉士粉",
+      "category": "seasoning",
+      "icon_name": "ing_custard_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "泡打粉",
+      "english_name": "泡打粉",
+      "category": "seasoning",
+      "icon_name": "ing_baking_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "小苏打",
+      "english_name": "小苏打",
+      "category": "seasoning",
+      "icon_name": "ing_baking_soda",
+      "is_builtin": 1
+    },
+    {
+      "name": "酵母",
+      "english_name": "酵母",
+      "category": "seasoning",
+      "icon_name": "ing_yeast",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑胡椒碎",
+      "english_name": "黑胡椒碎",
+      "category": "seasoning",
+      "icon_name": "ing_black_pepper",
+      "is_builtin": 1
+    },
+    {
+      "name": "花椒粒",
+      "english_name": "花椒粒",
+      "category": "seasoning",
+      "icon_name": "ing_sichuan_peppercorn",
+      "is_builtin": 1
+    },
+    {
+      "name": "青花椒",
+      "english_name": "青花椒",
+      "category": "seasoning",
+      "icon_name": "ing_green_peppercorn",
+      "is_builtin": 1
+    },
+    {
+      "name": "孜然粒",
+      "english_name": "孜然粒",
+      "category": "seasoning",
+      "icon_name": "ing_cumin",
+      "is_builtin": 1
+    },
+    {
+      "name": "孜然粉",
+      "english_name": "孜然粉",
+      "category": "seasoning",
+      "icon_name": "ing_cumin_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "五香粉",
+      "english_name": "五香粉",
+      "category": "seasoning",
+      "icon_name": "ing_five_spice",
+      "is_builtin": 1
+    },
+    {
+      "name": "十三香",
+      "english_name": "十三香",
+      "category": "seasoning",
+      "icon_name": "ing_thirteen_spice",
+      "is_builtin": 1
+    },
+    {
+      "name": "咖喱粉",
+      "english_name": "咖喱粉",
+      "category": "seasoning",
+      "icon_name": "ing_curry_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "姜黄粉",
+      "english_name": "姜黄粉",
+      "category": "seasoning",
+      "icon_name": "ing_turmeric",
+      "is_builtin": 1
+    },
+    {
+      "name": "肉桂粉",
+      "english_name": "肉桂粉",
+      "category": "seasoning",
+      "icon_name": "ing_cinnamon_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "八角",
+      "english_name": "八角",
+      "category": "seasoning",
+      "icon_name": "ing_star_anise",
+      "is_builtin": 1
+    },
+    {
+      "name": "桂皮",
+      "english_name": "桂皮",
+      "category": "seasoning",
+      "icon_name": "ing_cinnamon_bark",
+      "is_builtin": 1
+    },
+    {
+      "name": "香叶",
+      "english_name": "香叶",
+      "category": "seasoning",
+      "icon_name": "ing_bay_leaf",
+      "is_builtin": 1
+    },
+    {
+      "name": "草果",
+      "english_name": "草果",
+      "category": "seasoning",
+      "icon_name": "ing_tsao_ko",
+      "is_builtin": 1
+    },
+    {
+      "name": "小茴香",
+      "english_name": "小茴香",
+      "category": "seasoning",
+      "icon_name": "ing_fennel_seed",
+      "is_builtin": 1
+    },
+    {
+      "name": "丁香",
+      "english_name": "丁香",
+      "category": "seasoning",
+      "icon_name": "ing_clove",
+      "is_builtin": 1
+    },
+    {
+      "name": "白芷",
+      "english_name": "白芷",
+      "category": "seasoning",
+      "icon_name": "ing_angelica_root",
+      "is_builtin": 1
+    },
+    {
+      "name": "山奈",
+      "english_name": "山奈",
+      "category": "seasoning",
+      "icon_name": "ing_sand_ginger",
+      "is_builtin": 1
+    },
+    {
+      "name": "豆蔻",
+      "english_name": "豆蔻",
+      "category": "seasoning",
+      "icon_name": "ing_cardamom",
+      "is_builtin": 1
+    },
+    {
+      "name": "陈皮",
+      "english_name": "陈皮",
+      "category": "seasoning",
+      "icon_name": "ing_dried_tangerine_peel",
+      "is_builtin": 1
+    },
+    {
+      "name": "白芝麻",
+      "english_name": "白芝麻",
+      "category": "seasoning",
+      "icon_name": "ing_white_sesame",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑芝麻",
+      "english_name": "黑芝麻",
+      "category": "seasoning",
+      "icon_name": "ing_black_sesame",
+      "is_builtin": 1
+    },
+    {
+      "name": "熟花生碎",
+      "english_name": "熟花生碎",
+      "category": "seasoning",
+      "icon_name": "ing_crushed_peanut",
+      "is_builtin": 1
+    },
+    {
+      "name": "蒜蓉酥",
+      "english_name": "蒜蓉酥",
+      "category": "seasoning",
+      "icon_name": "ing_fried_garlic",
+      "is_builtin": 1
+    },
+    {
+      "name": "面包糠",
+      "english_name": "面包糠",
+      "category": "seasoning",
+      "icon_name": "ing_breadcrumbs",
+      "is_builtin": 1
+    },
+    {
+      "name": "肉松",
+      "english_name": "肉松",
+      "category": "seasoning",
+      "icon_name": "ing_pork_floss",
+      "is_builtin": 1
+    },
+    {
+      "name": "海苔碎",
+      "english_name": "海苔碎",
+      "category": "seasoning",
+      "icon_name": "ing_seaweed_flakes",
+      "is_builtin": 1
+    },
+    {
+      "name": "炼乳",
+      "english_name": "炼乳",
+      "category": "seasoning",
+      "icon_name": "ing_condensed_milk",
+      "is_builtin": 1
+    },
+    {
+      "name": "抹茶粉",
+      "english_name": "抹茶粉",
+      "category": "seasoning",
+      "icon_name": "ing_matcha_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "可可粉",
+      "english_name": "可可粉",
+      "category": "seasoning",
+      "icon_name": "ing_cocoa_powder",
+      "is_builtin": 1
+    },
+    {
+      "name": "椰蓉",
+      "english_name": "椰蓉",
+      "category": "seasoning",
+      "icon_name": "ing_shredded_coconut",
+      "is_builtin": 1
+    },
+    {
+      "name": "黑巧克力",
+      "english_name": "黑巧克力",
+      "category": "seasoning",
+      "icon_name": "ing_dark_chocolate",
+      "is_builtin": 1
+    },
+    {
+      "name": "蔓越莓干",
+      "english_name": "蔓越莓干",
+      "category": "auxiliary",
+      "icon_name": "ing_dried_cranberry",
+      "is_builtin": 1
+    }
+  ],
+  "aliases": [
+    {
+      "alias": "牛里脊",
+      "target_name": "牛肉"
+    },
+    {
+      "alias": "鲜牛肉",
+      "target_name": "牛肉"
+    },
+    {
+      "alias": "牛柳",
+      "target_name": "牛肉"
+    },
+    {
+      "alias": "牛肉片",
+      "target_name": "牛肉"
+    },
+    {
+      "alias": "猪五花",
+      "target_name": "五花肉"
+    },
+    {
+      "alias": "五花肉片",
+      "target_name": "五花肉"
+    },
+    {
+      "alias": "鸡肉",
+      "target_name": "鸡胸肉"
+    },
+    {
+      "alias": "鸡柳",
+      "target_name": "鸡胸肉"
+    },
+    {
+      "alias": "羊腿肉",
+      "target_name": "羊肉"
+    },
+    {
+      "alias": "羊腿",
+      "target_name": "羊肉"
+    },
+    {
+      "alias": "肥羊卷",
+      "target_name": "羊肉卷"
+    },
+    {
+      "alias": "肥羊",
+      "target_name": "羊肉卷"
+    },
+    {
+      "alias": "可生食鸡蛋",
+      "target_name": "鸡蛋"
+    },
+    {
+      "alias": "土鸡蛋",
+      "target_name": "鸡蛋"
+    },
+    {
+      "alias": "厚切三文鱼",
+      "target_name": "三文鱼"
+    },
+    {
+      "alias": "大西洋鲑",
+      "target_name": "三文鱼"
+    },
+    {
+      "alias": "基围虾",
+      "target_name": "大虾"
+    },
+    {
+      "alias": "黑虎虾",
+      "target_name": "大虾"
+    },
+    {
+      "alias": "明虾",
+      "target_name": "大虾"
+    },
+    {
+      "alias": "大头虾",
+      "target_name": "大虾"
+    },
+    {
+      "alias": "鲜鱿鱼",
+      "target_name": "鱿鱼"
+    },
+    {
+      "alias": "鱿鱼圈",
+      "target_name": "鱿鱼"
+    },
+    {
+      "alias": "文蛤",
+      "target_name": "花蛤"
+    },
+    {
+      "alias": "蛤蜊",
+      "target_name": "花蛤"
+    },
+    {
+      "alias": "手工面片坯",
+      "target_name": "手工面片"
+    },
+    {
+      "alias": "面片坯",
+      "target_name": "手工面片"
+    },
+    {
+      "alias": "面片",
+      "target_name": "手工面片"
+    },
+    {
+      "alias": "揪面片",
+      "target_name": "手工面片"
+    },
+    {
+      "alias": "越光米",
+      "target_name": "大米"
+    },
+    {
+      "alias": "丝苗米",
+      "target_name": "大米"
+    },
+    {
+      "alias": "香米",
+      "target_name": "大米"
+    },
+    {
+      "alias": "拉面",
+      "target_name": "面条"
+    },
+    {
+      "alias": "手擀面",
+      "target_name": "面条"
+    },
+    {
+      "alias": "刀削面",
+      "target_name": "面条"
+    },
+    {
+      "alias": "挂面",
+      "target_name": "面条"
+    },
+    {
+      "alias": "老豆腐",
+      "target_name": "豆腐"
+    },
+    {
+      "alias": "北豆腐",
+      "target_name": "豆腐"
+    },
+    {
+      "alias": "番茄",
+      "target_name": "西红柿"
+    },
+    {
+      "alias": "去皮西红柿",
+      "target_name": "西红柿"
+    },
+    {
+      "alias": "番茄丁",
+      "target_name": "西红柿"
+    },
+    {
+      "alias": "紫洋葱",
+      "target_name": "洋葱"
+    },
+    {
+      "alias": "白洋葱",
+      "target_name": "洋葱"
+    },
+    {
+      "alias": "洋葱丝",
+      "target_name": "洋葱"
+    },
+    {
+      "alias": "洋葱丁",
+      "target_name": "洋葱"
+    },
+    {
+      "alias": "菜椒",
+      "target_name": "青椒"
+    },
+    {
+      "alias": "青甜椒",
+      "target_name": "青椒"
+    },
+    {
+      "alias": "蒜瓣",
+      "target_name": "大蒜"
+    },
+    {
+      "alias": "蒜末",
+      "target_name": "大蒜"
+    },
+    {
+      "alias": "蒜蓉",
+      "target_name": "大蒜"
+    },
+    {
+      "alias": "马铃薯",
+      "target_name": "土豆"
+    },
+    {
+      "alias": "土豆块",
+      "target_name": "土豆"
+    },
+    {
+      "alias": "土豆丝",
+      "target_name": "土豆"
+    },
+    {
+      "alias": "胡萝卜丁",
+      "target_name": "胡萝卜"
+    },
+    {
+      "alias": "红萝卜",
+      "target_name": "胡萝卜"
+    },
+    {
+      "alias": "绿菜花",
+      "target_name": "西兰花"
+    },
+    {
+      "alias": "鲜香菇",
+      "target_name": "香菇"
+    },
+    {
+      "alias": "黄瓜丝",
+      "target_name": "黄瓜"
+    },
+    {
+      "alias": "黄瓜片",
+      "target_name": "黄瓜"
+    },
+    {
+      "alias": "小黄瓜",
+      "target_name": "黄瓜"
+    },
+    {
+      "alias": "芫荽",
+      "target_name": "香菜"
+    },
+    {
+      "alias": "特调生抽",
+      "target_name": "生抽"
+    },
+    {
+      "alias": "酱油",
+      "target_name": "生抽"
+    },
+    {
+      "alias": "老抽上色",
+      "target_name": "老抽"
+    },
+    {
+      "alias": "草菇老抽",
+      "target_name": "老抽"
+    },
+    {
+      "alias": "红烧酱油",
+      "target_name": "老抽"
+    },
+    {
+      "alias": "香辣红油辣椒面",
+      "target_name": "辣椒面"
+    },
+    {
+      "alias": "上色辣椒面",
+      "target_name": "辣椒面"
+    },
+    {
+      "alias": "白胡椒",
+      "target_name": "白胡椒粉"
+    },
+    {
+      "alias": "食用盐",
+      "target_name": "盐"
+    },
+    {
+      "alias": "食盐",
+      "target_name": "盐"
+    },
+    {
+      "alias": "细盐",
+      "target_name": "盐"
+    },
+    {
+      "alias": "精盐",
+      "target_name": "盐"
+    },
+    {
+      "alias": "芝麻油",
+      "target_name": "香油"
+    },
+    {
+      "alias": "麻油",
+      "target_name": "香油"
+    },
+    {
+      "alias": "花椒",
+      "target_name": "花椒粒"
+    },
+    {
+      "alias": "醋",
+      "target_name": "陈醋"
+    },
+    {
+      "alias": "鸡腿",
+      "target_name": "鸡腿肉"
+    },
+    {
+      "alias": "鸡翅",
+      "target_name": "鸡翅中"
+    },
+    {
+      "alias": "排骨",
+      "target_name": "猪排骨"
+    },
+    {
+      "alias": "肥牛",
+      "target_name": "肥牛卷"
+    },
+    {
+      "alias": "猪瘦肉",
+      "target_name": "猪里脊"
+    },
+    {
+      "alias": "瘦肉",
+      "target_name": "猪里脊"
+    },
+    {
+      "alias": "牡蛎",
+      "target_name": "生蚝"
+    },
+    {
+      "alias": "木耳",
+      "target_name": "黑木耳"
+    },
+    {
+      "alias": "芹菜",
+      "target_name": "西芹"
+    },
+    {
+      "alias": "黄花鱼",
+      "target_name": "黄鱼"
+    },
+    {
+      "alias": "梭子蟹",
+      "target_name": "螃蟹"
+    },
+    {
+      "alias": "玉米",
+      "target_name": "玉米棒"
+    },
+    {
+      "alias": "芝麻",
+      "target_name": "白芝麻"
+    },
+    {
+      "alias": "小油菜",
+      "target_name": "小白菜"
+    },
+    {
+      "alias": "杭椒",
+      "target_name": "线椒"
+    },
+    {
+      "alias": "螺丝椒",
+      "target_name": "线椒"
+    },
+    {
+      "alias": "黄酒",
+      "target_name": "花雕酒"
+    },
+    {
+      "alias": "鲍汁",
+      "target_name": "鲍鱼汁"
+    }
+  ]
+}

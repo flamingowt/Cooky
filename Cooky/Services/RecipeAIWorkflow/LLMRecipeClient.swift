@@ -82,15 +82,27 @@ public final class LLMRecipeClient {
     
     public func requestRecipeExtraction(
         stitchedImage: UIImage,
-        timelineText: String
+        timelineText: String,
+        debugTaskId: String? = nil
     ) async throws -> RawLLMRecipeOutput {
         let config = CloudKitConfigManager.shared.activeConfig
+        let startTime = Date()
         
-        // 1. 如果没有配置 API Key，使用智能预置响应兜底，确保离线或未填 key 仍可完整体验
-        guard !config.llmApiKey.isEmpty, let url = URL(string: config.llmEndpoint) else {
-            print("💡 [LLMRecipeClient] API Key is empty, using built-in intelligent extraction fallback.")
-            try? await Task.sleep(nanoseconds: 1_200_000_000) // 模拟网络交互延迟
-            return defaultExtractedRecipe(timelineText: timelineText)
+        // 1. 校验 API Key 与 Endpoint，不再静默返回假菜谱兜底
+        guard !config.llmApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string: config.llmEndpoint) else {
+            let err = ClientError.networkError("未配置大模型 API Key（ARK_API_KEY），请在后台或本地配置后重试")
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: timelineText, fullPrompt: config.promptTemplate + "\n\n" + timelineText,
+                    rawResponse: "", errorMessage: err.localizedDescription, durationMs: 0,
+                    stitchedImageData: Self.prepareImageForVLM(stitchedImage)
+                )
+            }
+            #endif
+            throw err
         }
         
         // 2. 离线规范化压缩：等比限制长边 <= 1280px 并自适应控制 JPEG 体积，兼顾模型识别清晰度与 Token/带宽成本
@@ -133,8 +145,18 @@ public final class LLMRecipeClient {
         request.timeoutInterval = 90
         
         let (data, response) = try await URLSession.shared.data(for: request)
+        let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let errString = String(data: data, encoding: .utf8) ?? "HTTP status error"
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: timelineText, fullPrompt: prompt, rawResponse: errString,
+                    errorMessage: "HTTP 错误: \(errString)", durationMs: elapsedMs, stitchedImageData: jpegData
+                )
+            }
+            #endif
             throw ClientError.networkError(errString)
         }
         
@@ -144,6 +166,16 @@ public final class LLMRecipeClient {
               let firstChoice = choices.first,
               let message = firstChoice["message"] as? [String: Any],
               let contentString = message["content"] as? String else {
+            let rawBody = String(data: data, encoding: .utf8) ?? ""
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: timelineText, fullPrompt: prompt, rawResponse: rawBody,
+                    errorMessage: "响应格式缺少 choices[0].message.content", durationMs: elapsedMs, stitchedImageData: jpegData
+                )
+            }
+            #endif
             throw ClientError.jsonParseError("响应格式缺少 choices[0].message.content")
         }
         
@@ -154,22 +186,46 @@ public final class LLMRecipeClient {
             throw ClientError.jsonParseError("无法解析为 UTF-8 数据")
         }
         
-        let output = try JSONDecoder().decode(RawLLMRecipeOutput.self, from: contentData)
-        
-        // 5. 校验【前置守门】：如果识别为非食物，直接阻断抛出异常并附带简短说明
-        if let cat = output.category, cat == "非食物" {
-            let reason = output.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ClientError.nonFoodCategory(reason: (reason?.isEmpty == false) ? reason! : "该内容非食物或菜谱相关，无法生成菜谱")
+        do {
+            let output = try JSONDecoder().decode(RawLLMRecipeOutput.self, from: contentData)
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: timelineText, fullPrompt: prompt, rawResponse: contentString,
+                    errorMessage: nil, durationMs: elapsedMs, stitchedImageData: jpegData
+                )
+            }
+            #endif
+            // 5. 校验【前置守门】：如果识别为非食物，直接阻断抛出异常并附带简短说明
+            if let cat = output.category, cat == "非食物" {
+                let reason = output.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ClientError.nonFoodCategory(reason: (reason?.isEmpty == false) ? reason! : "该内容非食物或菜谱相关，无法生成菜谱")
+            }
+            return output
+        } catch let err as ClientError {
+            throw err
+        } catch {
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: timelineText, fullPrompt: prompt, rawResponse: contentString,
+                    errorMessage: "JSON 解码失败: \(error.localizedDescription)", durationMs: elapsedMs, stitchedImageData: jpegData
+                )
+            }
+            #endif
+            throw error
         }
-        
-        return output
     }
     
     /// 纯文本菜谱抽取（用于网页/小红书分享文案未能抓到图文媒体时的豆包结构化提取）
-    public func requestRecipeExtractionFromText(text: String) async throws -> RawLLMRecipeOutput {
+    public func requestRecipeExtractionFromText(text: String, debugTaskId: String? = nil) async throws -> RawLLMRecipeOutput {
         let config = CloudKitConfigManager.shared.activeConfig
-        guard !config.llmApiKey.isEmpty, let url = URL(string: config.llmEndpoint) else {
-            return defaultExtractedRecipe(timelineText: text)
+        let startTime = Date()
+        guard !config.llmApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string: config.llmEndpoint) else {
+            throw ClientError.networkError("未配置大模型 API Key（ARK_API_KEY），请在后台或本地配置后重试")
         }
         
         let prompt = config.promptTemplate + "\n\n# 分享链接抓取到的菜谱文本与标题:\n" + text + "\n\n注意：当前仅有文本信息无过程视频截图，请按照场景 B（无制作步骤图）将所有步骤 frame_spec 置空字符串 \"\"，结合烹饪常识补全清晰步骤与合理配比。"
@@ -195,8 +251,18 @@ public final class LLMRecipeClient {
         request.timeoutInterval = 90
         
         let (data, response) = try await URLSession.shared.data(for: request)
+        let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
         guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
             let errString = String(data: data, encoding: .utf8) ?? "HTTP status error"
+            #if DEBUG
+            if let taskId = debugTaskId {
+                RecipeDebugTraceStore.shared.saveTrace(
+                    taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                    timelineText: text, fullPrompt: prompt, rawResponse: errString,
+                    errorMessage: "HTTP 错误: \(errString)", durationMs: elapsedMs, stitchedImageData: nil
+                )
+            }
+            #endif
             throw ClientError.networkError(errString)
         }
         
@@ -214,6 +280,15 @@ public final class LLMRecipeClient {
         }
         
         let output = try JSONDecoder().decode(RawLLMRecipeOutput.self, from: contentData)
+        #if DEBUG
+        if let taskId = debugTaskId {
+            RecipeDebugTraceStore.shared.saveTrace(
+                taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
+                timelineText: text, fullPrompt: prompt, rawResponse: contentString,
+                errorMessage: nil, durationMs: elapsedMs, stitchedImageData: nil
+            )
+        }
+        #endif
         if let cat = output.category, cat == "非食物" {
             let reason = output.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw ClientError.nonFoodCategory(reason: (reason?.isEmpty == false) ? reason! : "该内容非食物或菜谱相关，无法生成菜谱")

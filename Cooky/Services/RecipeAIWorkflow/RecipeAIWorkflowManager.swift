@@ -38,7 +38,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 self.isProcessing = false
                 self.activeTaskId = nil
                 self.endBackgroundTaskIfNeeded()
-                if PendingRecipeQueueManager.shared.nextQueuedItem() == nil {
+                if !PendingRecipeQueueManager.shared.hasActiveTasks {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                         self.showParsingOverlay = false
                     }
@@ -48,6 +48,9 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             while let nextItem = PendingRecipeQueueManager.shared.nextQueuedItem() {
                 self.beginBackgroundTaskIfNeeded()
                 self.isProcessing = true
+                if !self.showParsingOverlay {
+                    self.showParsingOverlay = true
+                }
                 self.activeTaskId = nextItem.id
                 self.errorMessage = nil
                 self.retryingItemIds.insert(nextItem.id)
@@ -202,10 +205,14 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             let sampleResult = try await VideoSamplingProcessor.process(videoURL: url)
             
             statusMessage = "🤖 正在提交时序大图至大模型进行结构化抽取..."
+            #if DEBUG
+            RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
+            #endif
             // 2. 请求大模型
             let rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
                 stitchedImage: sampleResult.contactSheetImage,
-                timelineText: sampleResult.timelineText
+                timelineText: sampleResult.timelineText,
+                debugTaskId: replacingItemId
             )
             
             statusMessage = "📸 正在根据关键帧规范精准提取步骤配图..."
@@ -310,10 +317,14 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             }
             
             statusMessage = "🤖 正在分析画面食材与烹饪步骤..."
+            #if DEBUG
+            RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
+            #endif
             // 2. 大模型结构化提取
             let rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
                 stitchedImage: stitchResult.stitchedImage,
-                timelineText: timelineWithContext
+                timelineText: timelineWithContext,
+                debugTaskId: replacingItemId
             )
             
             statusMessage = "✨ 正在规整菜谱与配比..."
@@ -409,7 +420,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         if let rawURL = extractFirstURL(from: trimmedInput) {
             let targetURL = upgradeToHTTPSIfNeeded(rawURL)
             do {
-                let result = try await fetchAndInspectLink(targetURL)
+                let result = try await LinkParsingEngine.shared.fetchAndInspectLink(targetURL)
                 switch result {
                 case .video(let localURL):
                     await runVideoExtraction(url: localURL, sourceTag: "链接解析", replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
@@ -471,7 +482,12 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         statusMessage = "🤖 正在通过豆包大模型整理菜谱步骤与配料..."
         let payload = retryPayloadOverride ?? PendingRetryPayload(kind: .text, textInput: text, sourceTag: sourceTag)
         do {
-            let raw = try await LLMRecipeClient.shared.requestRecipeExtractionFromText(text: text)
+            #if DEBUG
+            if let tid = replacingItemId {
+                RecipeDebugTraceStore.shared.setSourceTag(tid, sourceTag: sourceTag)
+            }
+            #endif
+            let raw = try await LLMRecipeClient.shared.requestRecipeExtractionFromText(text: text, debugTaskId: replacingItemId)
             let imgs = coverImage.map { [$0] } ?? []
             let pendingItem = buildPendingItemFromPhotos(
                 from: raw,
@@ -874,12 +890,6 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         return matches?.first?.url
     }
     
-    private enum LinkInspectionResult {
-        case video(URL)
-        case images([UIImage], contextText: String)
-        case webContent(text: String, coverImage: UIImage?)
-    }
-    
     private func upgradeToHTTPSIfNeeded(_ url: URL) -> URL {
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
               comps.scheme?.lowercased() == "http" else {
@@ -898,175 +908,4 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         return stripped.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     
-    private func makeBrowserRequest(url: URL, referer: String? = nil) -> URLRequest {
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 20
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-        req.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,image/*,video/*;q=0.8,*/*;q=0.7", forHTTPHeaderField: "Accept")
-        req.setValue("zh-CN,zh-Hans;q=0.9", forHTTPHeaderField: "Accept-Language")
-        if let referer {
-            req.setValue(referer, forHTTPHeaderField: "Referer")
-        }
-        return req
-    }
-    
-    private func fetchAndInspectLink(_ targetURL: URL) async throws -> LinkInspectionResult {
-        let req = makeBrowserRequest(url: targetURL)
-        let (data, response) = try await URLSession.shared.data(for: req)
-        let mime = response.mimeType?.lowercased() ?? ""
-        let finalURL = response.url ?? targetURL
-        let ext = finalURL.pathExtension.lowercased()
-        
-        // 1. 直链视频
-        if mime.contains("video") || ext == "mp4" || ext == "mov" || ext == "m4v" {
-            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("link_download_\(UUID().uuidString).mp4")
-            try data.write(to: dest)
-            return .video(dest)
-        }
-        
-        // 2. 直链图片
-        if mime.contains("image") || ["jpg", "jpeg", "png", "webp", "heic"].contains(ext),
-           let img = UIImage(data: data) {
-            return .images([img], contextText: "")
-        }
-        
-        // 3. 网页 HTML 解析（小红书 / 抖音 / B站 / 菜谱网页）
-        guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii),
-              !html.isEmpty else {
-            throw NSError(domain: "LinkParser", code: -1, userInfo: [NSLocalizedDescriptionKey: "未能读取链接页面内容"])
-        }
-        
-        let referer = finalURL.scheme.map { "\($0)://\(finalURL.host ?? "")/" }
-        
-        // 先提取标题与正文描述（无论图文或纯文都可用于补充上下文）
-        let ogTitle = extractFirstMatch(in: html, patterns: [
-            #"<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']"#,
-            #"<title[^>]*>([^<]+)</title>"#
-        ]) ?? ""
-        let ogDesc = extractFirstMatch(in: html, patterns: [
-            #"<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']"#,
-            #""desc"\s*:\s*"([^"]{8,})""#
-        ]) ?? ""
-        let combinedMeta = [ogTitle, ogDesc]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0 != "小红书" && !$0.contains("安全验证") && !$0.contains("你的生活指南") }
-            .joined(separator: "\n")
-        
-        // 3a. 尝试提取视频地址 (og:video / masterUrl / h264)
-        if let videoURLString = extractFirstMatch(in: html, patterns: [
-            #"<meta[^>]+(?:property|name)=["']og:video["'][^>]+content=["']([^"']+)["']"#,
-            #"<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:video["']"#,
-            #""masterUrl"\s*:\s*"([^"]+)""#,
-            #"(https?:\\?(?:/|\\u002[fF]){2}[^"'\s<>\\]+\.mp4[^"'\s<>\\]*)"#
-        ]), let videoURL = URL(string: upgradeURLString(unescapeJSONURL(videoURLString))) {
-            if let (vData, vResp) = try? await URLSession.shared.data(for: makeBrowserRequest(url: videoURL, referer: referer)),
-               (vResp as? HTTPURLResponse)?.statusCode ?? 500 < 400,
-               vData.count > 10_000 {
-                let dest = FileManager.default.temporaryDirectory.appendingPathComponent("link_video_\(UUID().uuidString).mp4")
-                try vData.write(to: dest)
-                return .video(dest)
-            }
-        }
-        
-        // 3b. 优先从小红书 imageList / __INITIAL_STATE__ / 多条 og:image 提取完整组图（修复 \u002F 转义与仅取首图问题）
-        var rawImageCandidates: [String] = []
-        if let imageListChunk = extractFirstMatch(in: html, patterns: [#""imageList"\s*:\s*(\[[\s\S]{10,20000}?\])\s*,\s*"[a-zA-Z_]+""#]) {
-            rawImageCandidates.append(contentsOf: extractAllMatches(in: imageListChunk, pattern: #""urlDefault"\s*:\s*"([^"]+)""#))
-            rawImageCandidates.append(contentsOf: extractAllMatches(in: imageListChunk, pattern: #""urlPre"\s*:\s*"([^"]+)""#))
-            rawImageCandidates.append(contentsOf: extractAllMatches(in: imageListChunk, pattern: #""url"\s*:\s*"([^"]+)""#))
-        }
-        rawImageCandidates.append(contentsOf: extractAllMatches(in: html, pattern: #""urlDefault"\s*:\s*"([^"]+)""#))
-        rawImageCandidates.append(contentsOf: extractAllMatches(in: html, pattern: #""urlPre"\s*:\s*"([^"]+)""#))
-        rawImageCandidates.append(contentsOf: extractAllMatches(in: html, pattern: #"<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']"#))
-        rawImageCandidates.append(contentsOf: extractAllMatches(in: html, pattern: #"<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image["']"#))
-        rawImageCandidates.append(contentsOf: extractAllMatches(in: html, pattern: #"(https?:(?:\\/|\\u002[fF]|/){2}[^"'\s<>]*?(?:xhscdn\.com|sns-webpic)[^"'\s<>]*)"#))
-        
-        var seenAssetKeys = Set<String>()
-        var targetImageURLs: [URL] = []
-        for rawStr in rawImageCandidates {
-            let clean = upgradeURLString(unescapeJSONURL(rawStr))
-            guard !clean.isEmpty,
-                  !clean.contains("avatar"),
-                  !clean.contains("sns-avatar"),
-                  !clean.contains("logo"),
-                  !clean.contains("fe-platform"),
-                  let imgURL = URL(string: clean) else { continue }
-            
-            // 同一张图在小红书页面中可能同时以 !nd_dft / !nd_prv / ?imageView2 形式出现，按主干路径去重避免重复下载首图
-            let baseKey = clean
-                .components(separatedBy: "?").first?
-                .components(separatedBy: "!").first ?? clean
-            guard !seenAssetKeys.contains(baseKey) else { continue }
-            seenAssetKeys.insert(baseKey)
-            
-            targetImageURLs.append(imgURL)
-            if targetImageURLs.count >= 12 { break }
-        }
-        
-        if !targetImageURLs.isEmpty {
-            let indexedImages = await withTaskGroup(of: (Int, UIImage?).self) { group in
-                for (idx, imgURL) in targetImageURLs.enumerated() {
-                    let req = makeBrowserRequest(url: imgURL, referer: referer)
-                    group.addTask {
-                        guard let (imgData, imgResp) = try? await URLSession.shared.data(for: req),
-                              (imgResp as? HTTPURLResponse)?.statusCode ?? 500 < 400,
-                              let uiImg = UIImage(data: imgData) else {
-                            return (idx, nil)
-                        }
-                        return (idx, uiImg)
-                    }
-                }
-                var results: [(Int, UIImage)] = []
-                for await (idx, img) in group {
-                    if let img { results.append((idx, img)) }
-                }
-                return results.sorted { $0.0 < $1.0 }.map { $0.1 }
-            }
-            
-            if !indexedImages.isEmpty {
-                return .images(indexedImages, contextText: combinedMeta)
-            }
-        }
-        
-        if !combinedMeta.isEmpty {
-            return .webContent(text: combinedMeta, coverImage: nil)
-        }
-        
-        throw NSError(domain: "LinkParser", code: -2, userInfo: [NSLocalizedDescriptionKey: "平台触发登录或反爬验证，未获取到图文或视频；请复制带菜名的完整分享文案或保存图片/视频后导入"])
-    }
-    
-    private func unescapeJSONURL(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\u002F", with: "/")
-            .replacingOccurrences(of: "\\u002f", with: "/")
-            .replacingOccurrences(of: "\\/", with: "/")
-            .replacingOccurrences(of: "&amp;", with: "&")
-    }
-    
-    private func upgradeURLString(_ s: String) -> String {
-        if s.hasPrefix("//") { return "https:" + s }
-        if s.hasPrefix("http://") { return "https://" + s.dropFirst(7) }
-        return s
-    }
-    
-    private func extractFirstMatch(in text: String, patterns: [String]) -> String? {
-        for pat in patterns {
-            if let regex = try? NSRegularExpression(pattern: pat, options: [.caseInsensitive]),
-               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-               match.numberOfRanges > 1,
-               let range = Range(match.range(at: 1), in: text) {
-                return String(text[range])
-            }
-        }
-        return nil
-    }
-    
-    private func extractAllMatches(in text: String, pattern: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
-        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        return matches.compactMap { m in
-            guard m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) else { return nil }
-            return String(text[r])
-        }
-    }
 }
-

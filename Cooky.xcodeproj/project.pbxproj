@@ -27,6 +27,10 @@
 		7043B459BFED1741B8A59454 /* ToastBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A72AAA964D963918C00F9CB /* ToastBannerView.swift */; };
 		73D1A8E6B3DB6EE523C86C8E /* PendingRecipeFullscreenDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E985A1ADCCA2A88CC5CB768A /* PendingRecipeFullscreenDetailView.swift */; };
 		7736C7E8AD8A81A299F5358D /* CloudKitConfigManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */; };
+		A1B2C3D4E5F6012345678901 /* AnalyticsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678902 /* AnalyticsManager.swift */; };
+		A1B2C3D4E5F6012345678904 /* RecipeDebugTraceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678905 /* RecipeDebugTraceStore.swift */; };
+		A1B2C3D4E5F6012345678906 /* PendingDebugTraceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678907 /* PendingDebugTraceView.swift */; };
+		A1B2C3D4E5F6012345678908 /* LinkParsingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678909 /* LinkParsingEngine.swift */; };
 		8409416D34BEF7F1AA8C49BD /* DishCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91E92E734CD018BCEAFA6B82 /* DishCardView.swift */; };
 		842A3D9EEA69351D23EDF702 /* FannedDeckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B52F817AC469C9A21C33086D /* FannedDeckView.swift */; };
 		8679408BE0C5D19046476B0D /* ImportRecipeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A28083CA42E65ABC9DC1B57B /* ImportRecipeSheet.swift */; };
@@ -125,6 +129,11 @@
 		EC0572307F10225FAB006502 /* RecipeParsingMorphView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeParsingMorphView.swift; sourceTree = "<group>"; };
 		EC95483E684025116C840B64 /* AddCategorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddCategorySheet.swift; sourceTree = "<group>"; };
 		F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitConfigManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6012345678902 /* AnalyticsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnalyticsManager.swift; path = ../Analytics/AnalyticsManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6012345678903 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Cooky/Secrets.xcconfig; sourceTree = "<group>"; };
+		A1B2C3D4E5F6012345678905 /* RecipeDebugTraceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecipeDebugTraceStore.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6012345678907 /* PendingDebugTraceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PendingDebugTraceView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6012345678909 /* LinkParsingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkParsingEngine.swift; sourceTree = "<group>"; };
 		F5F61D956BAF809BCA9D52F2 /* AvatarPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPickerSheet.swift; sourceTree = "<group>"; };
 		W00200000000000000000001 /* WidgetDataProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetDataProvider.swift; sourceTree = "<group>"; };
 		W00200000000000000000002 /* CalendarWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarWidget.swift; sourceTree = "<group>"; };
@@ -164,6 +173,7 @@
 				A28083CA42E65ABC9DC1B57B /* ImportRecipeSheet.swift */,
 				E985A1ADCCA2A88CC5CB768A /* PendingRecipeFullscreenDetailView.swift */,
 				861DA4FD5248341796873BE4 /* PendingRecipesSheetView.swift */,
+				A1B2C3D4E5F6012345678907 /* PendingDebugTraceView.swift */,
 				0E1018D2346CE1233668C70C /* ProfileView.swift */,
 				77C9D8A06636D00B95EDA7FE /* RecipeCalendarView.swift */,
 				01D056FB188A028BE6555ECF /* RecipeImportSourcePickerSheet.swift */,
@@ -244,6 +254,9 @@
 			isa = PBXGroup;
 			children = (
 				F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */,
+				A1B2C3D4E5F6012345678905 /* RecipeDebugTraceStore.swift */,
+				A1B2C3D4E5F6012345678909 /* LinkParsingEngine.swift */,
+				A1B2C3D4E5F6012345678902 /* AnalyticsManager.swift */,
 				0F6D0CBF4B0831170E1AAB0A /* IngredientIconMapper.swift */,
 				DA4ABA0C94EB528FC37037EC /* LLMRecipeClient.swift */,
 				63972AF75462A87B6CC50D9C /* PendingRecipeQueueManager.swift */,
@@ -372,6 +385,10 @@
 				12550C208347C8991167DDAB /* CategoryDetailView.swift in Sources */,
 				48C8DF3E24F6DD1C10138445 /* CategoryListView.swift in Sources */,
 				7736C7E8AD8A81A299F5358D /* CloudKitConfigManager.swift in Sources */,
+				A1B2C3D4E5F6012345678901 /* AnalyticsManager.swift in Sources */,
+				A1B2C3D4E5F6012345678904 /* RecipeDebugTraceStore.swift in Sources */,
+				A1B2C3D4E5F6012345678906 /* PendingDebugTraceView.swift in Sources */,
+				A1B2C3D4E5F6012345678908 /* LinkParsingEngine.swift in Sources */,
 				01BBF89220B8AD76C4FC8018 /* ContentView.swift in Sources */,
 				57AEAC33EF353BC1F434B356 /* CookingRecord.swift in Sources */,
 				50E877E25452BFFF26A89A94 /* Dish.swift in Sources */,
@@ -429,6 +446,7 @@
 /* Begin XCBuildConfiguration section */
 		01C77D500BAC37E9EFFCE898 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1B2C3D4E5F6012345678903 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -458,6 +476,7 @@
 		};
 		125FB1A07DE5A01C71D50175 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1B2C3D4E5F6012345678903 /* Secrets.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";

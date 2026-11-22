@@ -4,4 +4,9 @@ xcuserdata/
 DerivedData/
 .build/
 web_recipe_workflow/storage/
+cooky-admin/node_modules/
+cooky-admin/data/
+cooky-admin/uploads/
+cooky-admin/.env
+Cooky/Secrets.xcconfig
 

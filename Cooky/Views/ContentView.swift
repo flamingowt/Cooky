@@ -3,6 +3,7 @@ import SwiftUI
 public struct ContentView: View {
     @ObservedObject private var dataManager = RecipeDataManager.shared
     @ObservedObject private var workflowManager = RecipeAIWorkflowManager.shared
+    @ObservedObject private var queueManager = PendingRecipeQueueManager.shared
     @State private var cookingRecords: [CookingRecord] = []
     
     // Primary page index: 0 = 船长.de私厨, 1 = 菜谱日历（右侧）
@@ -131,8 +132,8 @@ public struct ContentView: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .zIndex(300)
             
-            // Layer 5: Recipe Parsing Morphing Animation (极简纯色线条灵动岛形变加载动效)
-            if workflowManager.showParsingOverlay {
+            // Layer 5: Recipe Parsing Morphing Animation (只要队列有进行中任务就常驻，无任务自动消失)
+            if workflowManager.showParsingOverlay || queueManager.hasActiveTasks {
                 RecipeParsingMorphView()
                     .transition(.asymmetric(
                         insertion: .scale(scale: 0.88).combined(with: .opacity),
@@ -169,6 +170,7 @@ public struct ContentView: View {
     private func handleDeepLink(_ url: URL) {
         guard url.scheme == "cooky" else { return }
         let host = url.host ?? ""
+        AnalyticsManager.shared.track(eventName: "widget_open", properties: ["target": host])
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let queryItems = components?.queryItems ?? []
         

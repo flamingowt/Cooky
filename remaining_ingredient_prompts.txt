@@ -25,7 +25,7 @@ Row 2: 4) [Item 4], 5) [Item 5], 6) [Item 6]
 Row 3: 7) [Item 7], 8) [Item 8], 9) [Item 9]
 
 ==================================================
-二、待生图食材分组清单（共 190 种，分 22 组九宫格）
+二、待生图食材分组清单（共 198 种，分 22 组九宫格）
 ==================================================
 
 ### 第 01 组（9 种）：整鸡、鹅肉、鸭蛋、日本豆腐、冻豆腐、豆腐泡、千张、面筋、魔芋结
@@ -259,5 +259,13 @@ Row 3: 7) [Item 7], 8) [Item 8], 9) [Item 9]
   8. 熟花生碎 (ing_crushed_peanut)
   9. 蒜蓉酥 (ing_fried_garlic)
 
-### 第 22 组（1 种）：面包糠
+### 第 22 组（9 种）：面包糠、肉松、海苔碎、炼乳、抹茶粉、可可粉、椰蓉、黑巧克力、蔓越莓干
   1. 面包糠 (ing_breadcrumbs)
+  2. 肉松 (ing_pork_floss)
+  3. 海苔碎 (ing_seaweed_flakes)
+  4. 炼乳 (ing_condensed_milk)
+  5. 抹茶粉 (ing_matcha_powder)
+  6. 可可粉 (ing_cocoa_powder)
+  7. 椰蓉 (ing_shredded_coconut)
+  8. 黑巧克力 (ing_dark_chocolate)
+  9. 蔓越莓干 (ing_dried_cranberry)

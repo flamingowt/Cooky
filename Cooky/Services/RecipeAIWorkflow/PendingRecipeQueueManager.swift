@@ -328,6 +328,10 @@ public final class PendingRecipeQueueManager: ObservableObject {
     public func nextQueuedItem() -> PendingRecipeItem? {
         pendingItems.last(where: { $0.status == .queued })
     }
+
+    public var hasActiveTasks: Bool {
+        pendingItems.contains { $0.status == .processing || $0.status == .queued }
+    }
     
     public func remove(byId id: String) {
         if let target = pendingItems.first(where: { $0.id == id }) {

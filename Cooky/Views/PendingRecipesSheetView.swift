@@ -12,6 +12,10 @@ public struct PendingRecipesSheetView: View {
     @State private var selectedItemForImport: PendingRecipeItem? = nil
     @State private var activeGalleryItem: PendingRecipeItem? = nil
     @State private var activeGalleryStepIndex: Int = 0
+    #if DEBUG
+    @State private var showDebugSheet: Bool = false
+    @State private var debugTargetTaskId: String? = nil
+    #endif
     
     public init() {}
     
@@ -39,6 +43,21 @@ public struct PendingRecipesSheetView: View {
             .navigationTitle("待入库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                #if DEBUG
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: {
+                        debugTargetTaskId = expandedItemId
+                        showDebugSheet = true
+                    }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "ladybug.fill")
+                            Text("Debug")
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.orange)
+                    }
+                }
+                #endif
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
                         dismiss()
@@ -58,6 +77,11 @@ public struct PendingRecipesSheetView: View {
                     }
                 }
             }
+            #if DEBUG
+            .sheet(isPresented: $showDebugSheet) {
+                PendingDebugTraceView(initialTaskId: debugTargetTaskId)
+            }
+            #endif
         }
     }
     
@@ -298,130 +322,123 @@ public struct PendingRecipesSheetView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     } else {
                         VStack(alignment: .leading, spacing: 16) {
-                        // 宽幅完整封面图（仅图片中心区域点击打开图片列表，边缘及卡片其余区域点击收起卡片）
-                        ZStack(alignment: .bottomTrailing) {
-                            Color.clear
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 220)
-                                .overlay {
-                                    coverImageView(for: item)
-                                        .allowsHitTesting(false)
-                                }
-                                .clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            
-                            HStack(spacing: 6) {
-                                Text("\(item.calories) kcal")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(.ultraThinMaterial)
-                                    .clipShape(Capsule())
-                                
-                                Image(systemName: "plus.magnifyingglass")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(6)
-                                    .background(Circle().fill(Color.black.opacity(0.55)))
-                            }
-                            .padding(10)
-                            .allowsHitTesting(false)
-                            
-                            // 仅中心区域触发图片列表
-                            GeometryReader { imgGeo in
+                        // 顶部大图（点击照片或右下角加号直接打开图片流）
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            activeGalleryStepIndex = -1
+                            activeGalleryItem = item
+                        }) {
+                            ZStack(alignment: .bottomTrailing) {
                                 Color.clear
-                                    .frame(width: imgGeo.size.width * 0.56, height: imgGeo.size.height * 0.58)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                        activeGalleryStepIndex = -1
-                                        activeGalleryItem = item
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 220)
+                                    .overlay {
+                                        coverImageView(for: item)
                                     }
-                                    .position(x: imgGeo.size.width / 2, y: imgGeo.size.height / 2)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                
+                                HStack(spacing: 6) {
+                                    Text("\(item.calories) kcal")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(.ultraThinMaterial)
+                                        .clipShape(Capsule())
+                                    
+                                    Image(systemName: "plus.magnifyingglass")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(6)
+                                        .background(Circle().fill(Color.black.opacity(0.55)))
+                                }
+                                .padding(10)
                             }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 220)
                         }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 220)
+                        .buttonStyle(.plain)
                         
-                        // 副标题
-                        if !item.subtitle.isEmpty {
-                            Text(item.subtitle)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(Color.accentColor)
+                        // 1. 4-Column Metrics Row（与入库后 DishDetailModalView 一致）
+                        HStack(spacing: 0) {
+                            pendingMetricColumn(label: "难度", value: item.difficulty)
+                            pendingMetricColumn(label: "时间", value: item.cookingTime)
+                            pendingMetricColumn(label: "食材数量", value: "\(item.mainIngredients.count + item.auxiliaryIngredients.count)")
+                            pendingMetricColumn(label: "热量卡路里", value: item.calories)
                         }
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
                         
-                        // 1. 菜品风味故事
-                        if !item.descriptionText.isEmpty {
-                            Text(item.descriptionText)
-                                .font(.system(size: 13, weight: .regular, design: .serif))
-                                .foregroundColor(Color(uiColor: .label).opacity(0.85))
-                                .lineSpacing(4.5)
-                                .padding(12)
-                                .background(Color(uiColor: .tertiarySystemGroupedBackground))
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        
-                        // 2. 严选食材（主料与辅料完整展开）
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("严选食材")
-                                .font(.system(size: 14.5, weight: .bold))
+                        // 2. Ingredients（4列方图网格 + 调料配比横条，与入库后一致）
+                        VStack(alignment: .leading, spacing: 18) {
+                            Text("Ingredients")
+                                .font(.system(size: 22, weight: .heavy, design: .serif))
                                 .foregroundColor(.primary)
                             
                             if !item.mainIngredients.isEmpty {
-                                VStack(alignment: .leading, spacing: 5) {
+                                VStack(alignment: .leading, spacing: 10) {
                                     Text("主料")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(.secondary)
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(.primary)
                                     
-                                    FlowLayout(spacing: 8) {
+                                    LazyVGrid(
+                                        columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
+                                        alignment: .leading,
+                                        spacing: 14
+                                    ) {
                                         ForEach(item.mainIngredients) { ing in
                                             let mapped = IngredientIconMapper.shared.lookup(name: ing.name, category: .main)
-                                            ingredientChip(name: mapped.name, amount: ing.amount, isEstimated: ing.isEstimated)
+                                            let icon = (mapped.iconName.flatMap { DishImageLoader.uiImage(for: $0) != nil ? $0 : nil }) ?? ""
+                                            pendingIngredientGridTile(name: mapped.name, imageName: icon, amount: ing.amount)
                                         }
                                     }
                                 }
                             }
                             
                             if !item.auxiliaryIngredients.isEmpty {
-                                VStack(alignment: .leading, spacing: 5) {
+                                VStack(alignment: .leading, spacing: 10) {
                                     Text("辅料")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundColor(.secondary)
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(.primary)
                                     
-                                    FlowLayout(spacing: 8) {
+                                    LazyVGrid(
+                                        columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
+                                        alignment: .leading,
+                                        spacing: 14
+                                    ) {
                                         ForEach(item.auxiliaryIngredients) { ing in
                                             let mapped = IngredientIconMapper.shared.lookup(name: ing.name, category: .auxiliary)
-                                            ingredientChip(name: mapped.name, amount: ing.amount, isEstimated: ing.isEstimated)
+                                            let icon = (mapped.iconName.flatMap { DishImageLoader.uiImage(for: $0) != nil ? $0 : nil }) ?? ""
+                                            pendingIngredientGridTile(name: mapped.name, imageName: icon, amount: ing.amount)
+                                        }
+                                    }
+                                }
+                            }
+                            
+                            if !item.seasonings.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("调料")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(.primary)
+                                    
+                                    VStack(spacing: 10) {
+                                        ForEach(item.seasonings) { s in
+                                            seasoningBar(seasoning: s)
                                         }
                                     }
                                 }
                             }
                         }
                         
-                        // 3. 调味配比（量化对齐进度胶囊）
-                        if !item.seasonings.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("调味配比")
-                                    .font(.system(size: 14.5, weight: .bold))
-                                    .foregroundColor(.primary)
-                                
-                                VStack(spacing: 8) {
-                                    ForEach(item.seasonings) { s in
-                                        seasoningBar(seasoning: s)
-                                    }
-                                }
-                            }
-                        }
-                        
-                        // 4. 完整制作步骤
+                        // 3. Steps（与入库后一致：左侧 92×66 缩略图点击看大图 + 右侧步骤序号与正文）
                         if !item.steps.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text("制作步骤 (\(item.steps.count) 步)")
-                                    .font(.system(size: 14.5, weight: .bold))
+                            VStack(alignment: .leading, spacing: 16) {
+                                Text("Steps")
+                                    .font(.system(size: 22, weight: .heavy, design: .serif))
                                     .foregroundColor(.primary)
                                 
-                                VStack(spacing: 12) {
+                                VStack(spacing: 14) {
                                     ForEach(Array(item.steps.enumerated()), id: \.element.id) { idx, step in
                                         stepRow(step: step, stepIndex: idx, item: item)
                                     }
@@ -429,28 +446,35 @@ public struct PendingRecipesSheetView: View {
                             }
                         }
                         
-                        // 5. Tips
+                        // 4. Tips（与入库后一致）
                         if !item.chefNotes.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 Text("Tips")
-                                    .font(.system(size: 13.5, weight: .bold))
+                                    .font(.system(size: 18, weight: .bold))
                                     .foregroundColor(.primary)
                                 
-                                ForEach(item.chefNotes, id: \.self) { note in
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Image(systemName: "lightbulb.fill")
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(.orange)
-                                            .padding(.top, 2)
-                                        Text(note)
-                                            .font(.system(size: 12))
-                                            .foregroundColor(Color(uiColor: .secondaryLabel))
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(item.chefNotes, id: \.self) { note in
+                                        HStack(alignment: .top, spacing: 8) {
+                                            Image(systemName: "lightbulb.fill")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.orange)
+                                                .padding(.top, 3)
+                                            Text(note)
+                                                .font(.system(size: 13.5, weight: .medium))
+                                                .foregroundColor(.primary.opacity(0.85))
+                                                .lineSpacing(3)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
                                     }
                                 }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                                )
                             }
-                            .padding(12)
-                            .background(Color.orange.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         
                         // 6. 底部轻触收回提示
@@ -507,6 +531,23 @@ public struct PendingRecipesSheetView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.red.opacity(0.85))
                 }
+                #if DEBUG
+                Button(action: {
+                    debugTargetTaskId = item.id
+                    showDebugSheet = true
+                }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "ladybug.fill")
+                        Text("Debug")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(Capsule())
+                }
+                #endif
                 
                 Spacer()
                 
@@ -659,113 +700,130 @@ public struct PendingRecipesSheetView: View {
     }
     
     @ViewBuilder
+    private func pendingMetricColumn(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.system(size: 18, weight: .heavy, design: .rounded))
+                .foregroundColor(.primary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func pendingIngredientGridTile(name: String, imageName: String, amount: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            IngredientThumbnailView(
+                name: name,
+                imageName: imageName,
+                cornerRadius: 14,
+                isSquareFill: true
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if !amount.isEmpty {
+                    Text(amount)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
     private func seasoningBar(seasoning: PendingRecipeItem.RecipeSeasoningItem) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(seasoning.name)
-                    .font(.system(size: 12.5, weight: .bold))
+                    .font(.system(size: 13.5, weight: .bold))
                     .foregroundColor(.primary)
+                    .lineLimit(1)
                 Text(seasoning.english)
-                    .font(.system(size: 9.5))
-                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
             }
-            .frame(width: 78, alignment: .leading)
+            .frame(width: 70, alignment: .leading)
             
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color(uiColor: .systemBackground))
+                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
                     
                     Capsule()
-                        .fill(Color(red: 0.27, green: 0.20, blue: 0.16)) // 统一经典深棕色
-                        .frame(width: max(16, geo.size.width * CGFloat(min(1.0, max(0.15, seasoning.ratio)))))
-                        .overlay(
-                            Text(seasoning.amount)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(.white)
-                                .padding(.leading, 6),
-                            alignment: .leading
-                        )
+                        .fill(Color(red: 0.27, green: 0.20, blue: 0.16))
+                        .frame(width: max(48, geo.size.width * CGFloat(min(1.0, max(0.15, seasoning.ratio)))))
+                    
+                    Text(seasoning.amount)
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundColor(.white)
+                        .padding(.leading, 12)
                 }
             }
-            .frame(height: 24)
+            .frame(height: 28)
         }
     }
     
     @ViewBuilder
     private func stepRow(step: PendingRecipeItem.RecipeStepItem, stepIndex: Int, item: PendingRecipeItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(step.number)
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Color.primary)
-                    .clipShape(Circle())
-                
-                Text(step.title)
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundColor(.primary)
-                
-                Spacer()
-                
-                if !step.durationBadge.isEmpty {
-                    Text(step.durationBadge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(Color(uiColor: .secondaryLabel))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color(uiColor: .systemBackground))
-                        .clipShape(Capsule())
-                }
-            }
-            
-            Text(step.text)
-                .font(.system(size: 12))
-                .foregroundColor(Color(uiColor: .secondaryLabel))
-                .lineSpacing(3)
-                .padding(.leading, 30)
-            
+        HStack(alignment: .center, spacing: 14) {
             if let data = step.stepImageData, let stepImg = UIImage(data: data) {
-                ZStack(alignment: .bottomTrailing) {
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 200)
-                        .overlay {
-                            Image(uiImage: stepImg)
-                                .resizable()
-                                .scaledToFill()
-                                .allowsHitTesting(false)
-                        }
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(6)
-                        .background(Circle().fill(Color.black.opacity(0.55)))
-                        .padding(8)
-                        .allowsHitTesting(false)
-                    
-                    // 仅中心区域触发图片列表，边缘点击收起卡片
-                    GeometryReader { imgGeo in
-                        Color.clear
-                            .frame(width: imgGeo.size.width * 0.56, height: imgGeo.size.height * 0.58)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                activeGalleryStepIndex = stepIndex
-                                activeGalleryItem = item
-                            }
-                            .position(x: imgGeo.size.width / 2, y: imgGeo.size.height / 2)
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    activeGalleryStepIndex = stepIndex
+                    activeGalleryItem = item
+                }) {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(uiImage: stepImg)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 92, height: 66)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.black.opacity(0.06), lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.06), radius: 4, y: 2)
+                        
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(4)
+                            .background(Circle().fill(Color.black.opacity(0.55)))
+                            .padding(4)
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: 200)
+                .buttonStyle(.plain)
+            }
+            
+            HStack(alignment: .top, spacing: 8) {
+                Text(step.number)
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
+                    .foregroundColor(.primary)
+                    .frame(width: 24, alignment: .leading)
+                
+                Text(step.text)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(.primary.opacity(0.88))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.vertical, 2)
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .tertiarySystemGroupedBackground).opacity(0.65))
+        )
     }
     
     @ViewBuilder

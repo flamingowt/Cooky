@@ -1,0 +1,13 @@
+services:
+  cooky-admin:
+    build: .
+    container_name: cooky-admin
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+

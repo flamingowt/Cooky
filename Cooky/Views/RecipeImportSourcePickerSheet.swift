@@ -116,8 +116,19 @@ public struct RecipeImportSourcePickerSheet: View {
             }
         }
         .onAppear {
-            if startWithLinkEditor && !isEditingLink {
-                enterLinkEditMode()
+            if startWithLinkEditor {
+                if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let clipboardString = UIPasteboard.general.string,
+                   !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    linkText = clipboardString
+                }
+                if !isEditingLink {
+                    enterLinkEditMode()
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        isLinkEditorFocused = true
+                    }
+                }
             }
         }
     }

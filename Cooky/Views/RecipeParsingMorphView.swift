@@ -173,6 +173,14 @@ public struct RecipeParsingMorphView: View {
     private func flyToPendingQueue() {
         guard !isFlyingToQueue else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if PendingRecipeQueueManager.shared.hasActiveTasks || workflowManager.isProcessing {
+            // 只要队列里还有进行中的任务，收起为底部胶囊常驻，不完全隐藏
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+                dragOffsetY = 0
+                isCollapsed = true
+            }
+            return
+        }
         withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
             dragOffsetY = 0
             isFlyingToQueue = true

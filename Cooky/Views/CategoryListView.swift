@@ -385,6 +385,7 @@ public struct CategoryListView: View {
         )
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyTriggerImport"))) { note in
             let source = note.userInfo?["source"] as? String ?? "link"
+            AnalyticsManager.shared.track(eventName: "import_click", properties: ["source": source, "entry": "widget"])
             isGooeyMenuOpen = false
             switch source {
             case "camera":

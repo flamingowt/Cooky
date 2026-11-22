@@ -49,6 +49,10 @@ public enum DishImageLoader {
         if let asset = UIImage(named: name) {
             return asset
         }
+        if let remotePath = IngredientIconMapper.shared.cachedRemoteImagePath(for: name),
+           let remoteImg = UIImage(contentsOfFile: remotePath) {
+            return remoteImg
+        }
         if name.hasPrefix("/"), let fileImg = UIImage(contentsOfFile: name) {
             return fileImg
         }
@@ -233,7 +237,7 @@ public struct Dish: Identifiable, Hashable, Codable {
     /// 统一通过 IngredientIconMapper 哈希字典匹配已入库的食材图片资源，暂无图片则返回空字符串（由 UI 展示文字代替）
     public static func resolveIngredientIcon(name: String, category: IngredientCategory) -> String {
         if let icon = IngredientIconMapper.shared.lookup(name: name, category: category).iconName,
-           UIImage(named: icon) != nil {
+           DishImageLoader.uiImage(for: icon) != nil {
             return icon
         }
         return ""
