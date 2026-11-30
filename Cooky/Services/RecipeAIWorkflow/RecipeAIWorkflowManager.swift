@@ -80,6 +80,37 @@ public final class RecipeAIWorkflowManager: ObservableObject {
     }
     
     private func executeQueuedItem(_ item: PendingRecipeItem) async {
+        let parseStart = Date()
+        let kindStr = item.retryPayload?.kind.rawValue ?? "text"
+        AnalyticsManager.shared.track(eventName: "parse_start", properties: [
+            "kind": kindStr,
+            "source_tag": item.sourceTag
+        ])
+        defer {
+            let durationMs = Int(Date().timeIntervalSince(parseStart) * 1000)
+            let updated = PendingRecipeQueueManager.shared.pendingItems.first(where: { $0.id == item.id })
+            let statusStr = updated?.status.rawValue ?? "failed"
+            let success = (updated?.status == .completed)
+            let linkDomain = (kindStr == "link") ? AnalyticsManager.extractDomain(from: item.retryPayload?.textInput ?? "") : ""
+            AnalyticsManager.shared.track(eventName: "parse_result", properties: [
+                "kind": kindStr,
+                "source_tag": item.sourceTag,
+                "link_domain": linkDomain,
+                "status": statusStr,
+                "success": success,
+                "duration_ms": durationMs,
+                "error": updated?.errorReason ?? ""
+            ])
+            if updated?.status == .nonFood {
+                AnalyticsManager.shared.track(eventName: "parse_non_food", properties: [
+                    "kind": kindStr,
+                    "source_tag": item.sourceTag,
+                    "link_domain": linkDomain,
+                    "duration_ms": durationMs
+                ])
+            }
+        }
+
         guard let payload = item.retryPayload else {
             let fallbackText = [item.title, item.subtitle, item.descriptionText]
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0 != "非食物内容" && !$0.contains("解析中") }
@@ -192,28 +223,89 @@ public final class RecipeAIWorkflowManager: ObservableObject {
     private func runVideoExtraction(
         url: URL,
         sourceTag: String,
+        extraContextText: String? = nil,
+        cacheMeta: LinkInspectionMeta? = nil,
         replacingItemId: String,
         retryPayloadOverride: PendingRetryPayload?
     ) async {
-        statusMessage = "🚀 正在调用本地算力 (AVFoundation & Vision) 对视频进行采样..."
+        let startTs = Date()
         let payload = retryPayloadOverride ?? PendingRetryStorage.saveVideo(from: url).map {
             PendingRetryPayload(kind: .video, videoFileName: $0, sourceTag: sourceTag)
         }
         
         do {
-            // 1. 端侧抽帧、打时间戳、5x10 时序大图拼接与逐秒 OCR
-            let sampleResult = try await VideoSamplingProcessor.process(videoURL: url)
-            
-            statusMessage = "🤖 正在提交时序大图至大模型进行结构化抽取..."
-            #if DEBUG
-            RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
-            #endif
-            // 2. 请求大模型
-            let rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
-                stitchedImage: sampleResult.contactSheetImage,
-                timelineText: sampleResult.timelineText,
-                debugTaskId: replacingItemId
-            )
+            let rawOutput: RawLLMRecipeOutput
+            var usedCache = false
+            var ocrTimelineForLog = ""
+
+            // 0. 若有归一化链接 Key，先查 ECS 缓存（命中则跳过全量抽帧 OCR 与大模型）
+            if let key = cacheMeta?.urlKey, !key.isEmpty,
+               let cached = await LLMRecipeClient.shared.fetchCachedRecipe(urlKey: key) {
+                statusMessage = "⚡ 命中云端菜谱缓存，正在秒速截取关键帧..."
+                rawOutput = cached
+                usedCache = true
+            } else {
+                statusMessage = "🚀 正在调用本地算力 (AVFoundation & Vision) 对视频进行采样..."
+                let sampleStart = Date()
+                // 1. 端侧抽帧、打时间戳、5x10 时序大图拼接与逐秒 OCR
+                let sampleResult = try await VideoSamplingProcessor.process(videoURL: url)
+                MonitorManager.shared.reportPerf(
+                    source: "video_sample",
+                    target: cacheMeta?.platform ?? "local_video",
+                    success: true,
+                    durationMs: Int(Date().timeIntervalSince(sampleStart) * 1000)
+                )
+                ocrTimelineForLog = sampleResult.timelineText
+
+                var combinedTimeline = sampleResult.timelineText
+                if let extra = extraContextText?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
+                    combinedTimeline = """
+                    # 原帖标题与正文文案（请重点分析其中是否包含配料、用量与制作过程）:
+                    \(extra)
+
+                    # 视频逐秒 OCR 字幕与画面时间轴:
+                    \(sampleResult.timelineText)
+                    """
+                }
+
+                statusMessage = "🤖 正在提交时序大图与正文文案至大模型进行结构化抽取..."
+                #if DEBUG
+                RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
+                #endif
+                // 2. 请求大模型
+                let llmStart = Date()
+                do {
+                    rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
+                        stitchedImage: sampleResult.contactSheetImage,
+                        timelineText: combinedTimeline,
+                        debugTaskId: replacingItemId
+                    )
+                    MonitorManager.shared.reportPerf(
+                        source: "llm_request",
+                        target: CloudKitConfigManager.shared.activeConfig.llmModelName,
+                        success: true,
+                        durationMs: Int(Date().timeIntervalSince(llmStart) * 1000)
+                    )
+                } catch {
+                    let llmMs = Int(Date().timeIntervalSince(llmStart) * 1000)
+                    MonitorManager.shared.reportPerf(
+                        source: "llm_request",
+                        target: CloudKitConfigManager.shared.activeConfig.llmModelName,
+                        statusCode: 500,
+                        success: false,
+                        durationMs: llmMs
+                    )
+                    MonitorManager.shared.reportError(
+                        category: "llm_error",
+                        platform: cacheMeta?.platform ?? "video",
+                        errorCode: "LLM_FAIL",
+                        message: error.localizedDescription,
+                        detail: "sourceTag=\(sourceTag), urlKey=\(cacheMeta?.urlKey ?? "")",
+                        durationMs: llmMs
+                    )
+                    throw error
+                }
+            }
             
             statusMessage = "📸 正在根据关键帧规范精准提取步骤配图..."
             // 3. 端侧精准截取关键帧与封面
@@ -224,12 +316,37 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 retryPayload: payload,
                 existingId: replacingItemId
             )
+
+            // 异步落盘日志、更新缓存，并在首次解析时静默上传压缩封面/步骤图供 NAS 归档
+            let elapsedMs = Int(Date().timeIntervalSince(startTs) * 1000)
+            LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                urlKey: cacheMeta?.urlKey ?? "",
+                platform: cacheMeta?.platform ?? "",
+                sourceUrl: cacheMeta?.sourceURL ?? "",
+                dishName: rawOutput.name ?? "",
+                kind: cacheMeta != nil ? "link" : "video",
+                cacheHit: usedCache,
+                inputContextText: extraContextText ?? "",
+                inputOcrText: ocrTimelineForLog,
+                output: rawOutput,
+                status: "completed",
+                durationMs: elapsedMs,
+                mediaUrls: cacheMeta?.mediaURLs ?? []
+            )
+            if !usedCache {
+                var archiveImgs: [UIImage] = []
+                if let d = pendingItem.coverImageData, let img = UIImage(data: d) { archiveImgs.append(img) }
+                for step in pendingItem.steps {
+                    if let d = step.stepImageData, let img = UIImage(data: d) { archiveImgs.append(img) }
+                }
+                LLMRecipeClient.shared.uploadTempArchiveImages(urlKey: cacheMeta?.urlKey ?? "", images: archiveImgs)
+            }
             
             // 4. 替换队列中对应条目为完成状态
             enqueueOrReplace(pendingItem, replacingItemId: replacingItemId)
             self.lastCreatedPendingItem = pendingItem
             
-            statusMessage = "✅ 菜谱提取成功！已加入待入库队列"
+            statusMessage = usedCache ? "⚡ 命中缓存，菜谱已秒速入列！" : "✅ 菜谱提取成功！已加入待入库队列"
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch let LLMRecipeClient.ClientError.nonFoodCategory(reason) {
             let thumbData = await extractFirstVideoFrameData(videoURL: url)
@@ -292,11 +409,12 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         images: [UIImage],
         sourceTag: String,
         extraContextText: String?,
+        cacheMeta: LinkInspectionMeta? = nil,
         replacingItemId: String,
         retryPayloadOverride: PendingRetryPayload?
     ) async {
         guard !images.isEmpty else { return }
-        statusMessage = "🖼️ 正在进行端侧图片拼接与文字识别（共 \(images.count) 张）..."
+        let startTs = Date()
         
         let payload = retryPayloadOverride ?? PendingRetryPayload(
             kind: .images,
@@ -306,26 +424,46 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         )
         
         do {
-            // 1. 端侧网格拼图与 OCR（后台线程）
-            let stitchResult = try await Task.detached(priority: .userInitiated) {
-                try PhotoStitchProcessor.process(images: images)
-            }.value
-            
-            var timelineWithContext = stitchResult.ocrText
-            if let extra = extraContextText?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
-                timelineWithContext += "\n\n# 链接页面标题与正文补充:\n" + extra
+            let rawOutput: RawLLMRecipeOutput
+            var usedCache = false
+            var ocrTextForLog = ""
+
+            // 0. 若有归一化链接 Key，先查 ECS 缓存（命中则跳过拼图 OCR 与大模型）
+            if let key = cacheMeta?.urlKey, !key.isEmpty,
+               let cached = await LLMRecipeClient.shared.fetchCachedRecipe(urlKey: key) {
+                statusMessage = "⚡ 命中云端菜谱缓存，正在秒速整理配图..."
+                rawOutput = cached
+                usedCache = true
+            } else {
+                statusMessage = "🖼️ 正在进行端侧图片拼接与文字识别（共 \(images.count) 张）..."
+                // 1. 端侧网格拼图与 OCR（后台线程）
+                let stitchResult = try await Task.detached(priority: .userInitiated) {
+                    try PhotoStitchProcessor.process(images: images)
+                }.value
+                ocrTextForLog = stitchResult.ocrText
+
+                var timelineWithContext = stitchResult.ocrText
+                if let extra = extraContextText?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
+                    timelineWithContext = """
+                    # 原帖标题与正文文案（请重点分析其中是否包含配料、用量与制作过程）:
+                    \(extra)
+
+                    # 图片 OCR 提取文本:
+                    \(stitchResult.ocrText)
+                    """
+                }
+
+                statusMessage = "🤖 正在分析画面食材与烹饪步骤..."
+                #if DEBUG
+                RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
+                #endif
+                // 2. 大模型结构化提取
+                rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
+                    stitchedImage: stitchResult.stitchedImage,
+                    timelineText: timelineWithContext,
+                    debugTaskId: replacingItemId
+                )
             }
-            
-            statusMessage = "🤖 正在分析画面食材与烹饪步骤..."
-            #if DEBUG
-            RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
-            #endif
-            // 2. 大模型结构化提取
-            let rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
-                stitchedImage: stitchResult.stitchedImage,
-                timelineText: timelineWithContext,
-                debugTaskId: replacingItemId
-            )
             
             statusMessage = "✨ 正在规整菜谱与配比..."
             // 3. 构建待入库对象
@@ -336,6 +474,31 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 retryPayload: payload,
                 existingId: replacingItemId
             )
+
+            // 异步落盘日志、更新缓存，并在首次解析时静默上传压缩封面/步骤图供 NAS 归档
+            let elapsedMs = Int(Date().timeIntervalSince(startTs) * 1000)
+            LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                urlKey: cacheMeta?.urlKey ?? "",
+                platform: cacheMeta?.platform ?? "",
+                sourceUrl: cacheMeta?.sourceURL ?? "",
+                dishName: rawOutput.name ?? "",
+                kind: cacheMeta != nil ? "link" : "images",
+                cacheHit: usedCache,
+                inputContextText: extraContextText ?? "",
+                inputOcrText: ocrTextForLog,
+                output: rawOutput,
+                status: "completed",
+                durationMs: elapsedMs,
+                mediaUrls: cacheMeta?.mediaURLs ?? []
+            )
+            if !usedCache {
+                var archiveImgs: [UIImage] = []
+                if let d = pendingItem.coverImageData, let img = UIImage(data: d) { archiveImgs.append(img) }
+                for step in pendingItem.steps {
+                    if let d = step.stepImageData, let img = UIImage(data: d) { archiveImgs.append(img) }
+                }
+                LLMRecipeClient.shared.uploadTempArchiveImages(urlKey: cacheMeta?.urlKey ?? "", images: archiveImgs)
+            }
             
             // 4. 替换队列中对应条目为完成状态
             enqueueOrReplace(pendingItem, replacingItemId: replacingItemId)
@@ -419,19 +582,28 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         
         if let rawURL = extractFirstURL(from: trimmedInput) {
             let targetURL = upgradeToHTTPSIfNeeded(rawURL)
+            let linkStart = Date()
+            let initialPlatform = LinkParsingEngine.canonicalCacheKey(for: targetURL).platform
             do {
                 let result = try await LinkParsingEngine.shared.fetchAndInspectLink(targetURL)
+                let linkMs = Int(Date().timeIntervalSince(linkStart) * 1000)
                 switch result {
-                case .video(let localURL):
-                    await runVideoExtraction(url: localURL, sourceTag: "链接解析", replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
-                    return
-                case .images(let images, let contextText):
+                case .video(let localURL, let contextText, let meta):
+                    MonitorManager.shared.reportPerf(source: "link_fetch", target: meta.platform.isEmpty ? initialPlatform : meta.platform, success: true, durationMs: linkMs)
                     let combinedContext = [stripURLs(from: trimmedInput), contextText]
                         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                         .joined(separator: "\n")
-                    await runImagesExtraction(images: images, sourceTag: "链接解析", extraContextText: combinedContext, replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
+                    await runVideoExtraction(url: localURL, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
                     return
-                case .webContent(let extractedText, let coverImage):
+                case .images(let images, let contextText, let meta):
+                    MonitorManager.shared.reportPerf(source: "link_fetch", target: meta.platform.isEmpty ? initialPlatform : meta.platform, success: true, durationMs: linkMs)
+                    let combinedContext = [stripURLs(from: trimmedInput), contextText]
+                        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                        .joined(separator: "\n")
+                    await runImagesExtraction(images: images, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
+                    return
+                case .webContent(let extractedText, let coverImage, let meta):
+                    MonitorManager.shared.reportPerf(source: "link_fetch", target: meta.platform.isEmpty ? initialPlatform : meta.platform, success: true, durationMs: linkMs)
                     let combinedText = [trimmedInput, extractedText]
                         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                         .joined(separator: "\n")
@@ -439,6 +611,18 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                     return
                 }
             } catch {
+                let linkMs = Int(Date().timeIntervalSince(linkStart) * 1000)
+                let errDesc = error.localizedDescription
+                let errCode = errDesc.contains("反爬") || errDesc.contains("登录") ? "anti_bot" : (errDesc.contains("超时") ? "timeout" : "fetch_failed")
+                MonitorManager.shared.reportPerf(source: "link_fetch", target: initialPlatform, statusCode: 502, success: false, durationMs: linkMs)
+                MonitorManager.shared.reportError(
+                    category: "link_fetch",
+                    platform: initialPlatform,
+                    errorCode: errCode,
+                    message: errDesc,
+                    detail: "url=\(targetURL.host ?? "")",
+                    durationMs: linkMs
+                )
                 print("⚠️ [RecipeAIWorkflowManager] Link fetch error: \(error)")
                 let nonURLText = stripURLs(from: trimmedInput)
                 if nonURLText.count >= 4 {
@@ -697,6 +881,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             let stepImgData = idx < stepImageDatas.count ? stepImageDatas[idx] : nil
             stepItems.append(PendingRecipeItem.RecipeStepItem(
                 number: st.number ?? String(format: "%02d", idx + 1),
+                stage: st.stage,
                 title: st.title ?? "步骤 \(idx + 1)",
                 durationBadge: st.duration_badge ?? "▸ 制作工序",
                 text: st.text ?? "",
@@ -776,6 +961,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             let stepData = extractPhotoData(spec: st.frame_spec, images: images, fallbackIndex: fallbackIdx)
             stepItems.append(PendingRecipeItem.RecipeStepItem(
                 number: st.number ?? String(format: "%02d", idx + 1),
+                stage: st.stage,
                 title: st.title ?? "步骤 \(idx + 1)",
                 durationBadge: st.duration_badge ?? "▸ 制作工序",
                 text: st.text ?? "",

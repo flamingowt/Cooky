@@ -50,10 +50,27 @@ public struct RawLLMRecipeOutput: Codable {
     
     public struct RawStep: Codable {
         public let number: String?
+        public let stage: String?
         public let title: String?
         public let duration_badge: String?
         public let text: String?
         public let frame_spec: String?
+        
+        public init(
+            number: String?,
+            stage: String? = nil,
+            title: String?,
+            duration_badge: String?,
+            text: String?,
+            frame_spec: String?
+        ) {
+            self.number = number
+            self.stage = stage
+            self.title = title
+            self.duration_badge = duration_badge
+            self.text = text
+            self.frame_spec = frame_spec
+        }
     }
 }
 
@@ -352,6 +369,136 @@ public final class LLMRecipeClient {
             }
         }
         return targetImage.jpegData(compressionQuality: 0.65)
+    }
+
+    // MARK: - URL 归一化菜谱缓存查询、大模型输入/输出落盘与压缩图静默中转归档
+
+    private struct RecipeCacheLookupResponse: Codable {
+        let hit: Bool
+        let recipeJson: String?
+        let promptVersion: String?
+        let hitCount: Int?
+    }
+
+    /// 优先按归一化 urlKey 查询 ECS 缓存，命中则直接返回结构化菜谱（跳过大模型调用）
+    public func fetchCachedRecipe(urlKey: String) async -> RawLLMRecipeOutput? {
+        let cleanKey = urlKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty,
+              let baseURL = CloudKitConfigManager.shared.resolvedBackendBaseURL(),
+              var comps = URLComponents(string: "\(baseURL)/api/v1/recipes/cache") else {
+            return nil
+        }
+        comps.queryItems = [URLQueryItem(name: "key", value: cleanKey)]
+        guard let url = comps.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 4.0
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let lookup = try? JSONDecoder().decode(RecipeCacheLookupResponse.self, from: data),
+                  lookup.hit,
+                  let jsonStr = lookup.recipeJson,
+                  let jsonData = jsonStr.data(using: .utf8),
+                  let output = try? JSONDecoder().decode(RawLLMRecipeOutput.self, from: jsonData) else {
+                return nil
+            }
+            print("⚡ [RecipeCache] HIT for \(cleanKey) (total hits: \(lookup.hitCount ?? 1))")
+            return output
+        } catch {
+            return nil
+        }
+    }
+
+    /// 异步上报大模型请求输入与输出到 ECS 落盘，并更新 URL 缓存表
+    public func reportRecipeCacheAndLog(
+        urlKey: String = "",
+        platform: String = "",
+        sourceUrl: String = "",
+        dishName: String = "",
+        kind: String = "link",
+        cacheHit: Bool = false,
+        inputContextText: String = "",
+        inputOcrText: String = "",
+        output: RawLLMRecipeOutput? = nil,
+        status: String = "completed",
+        errorMessage: String = "",
+        durationMs: Int = 0,
+        mediaUrls: [String] = []
+    ) {
+        guard let baseURL = CloudKitConfigManager.shared.resolvedBackendBaseURL(),
+              let url = URL(string: "\(baseURL)/api/v1/recipes/cache") else { return }
+
+        let cfg = CloudKitConfigManager.shared.activeConfig
+        let deviceId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id") ?? ""
+        var outputJsonStr = ""
+        if let output, let encoded = try? JSONEncoder().encode(output), let s = String(data: encoded, encoding: .utf8) {
+            outputJsonStr = s
+        }
+
+        let payload: [String: Any] = [
+            "urlKey": urlKey,
+            "platform": platform,
+            "sourceUrl": sourceUrl,
+            "dishName": dishName.isEmpty ? (output?.name ?? "") : dishName,
+            "kind": kind,
+            "promptVersion": cfg.promptVersion,
+            "modelName": cfg.llmModelName,
+            "deviceId": deviceId,
+            "cacheHit": cacheHit,
+            "inputContextText": String(inputContextText.prefix(15000)),
+            "inputOcrText": String(inputOcrText.prefix(25000)),
+            "outputJson": outputJsonStr,
+            "status": status,
+            "errorMessage": errorMessage,
+            "durationMs": durationMs,
+            "mediaUrls": Array(mediaUrls.prefix(12))
+        ]
+
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 8
+        req.httpBody = body
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    /// 后台静默上传压缩后的封面与步骤图包（~200KB）至 ECS 临时区，由绿联 NAS 异步拉走并自动清理
+    public func uploadTempArchiveImages(urlKey: String, images: [UIImage]) {
+        guard !images.isEmpty,
+              let baseURL = CloudKitConfigManager.shared.resolvedBackendBaseURL(),
+              let url = URL(string: "\(baseURL)/api/v1/recipes/media-temp") else { return }
+
+        let key = urlKey.isEmpty ? "local_\(UUID().uuidString.prefix(10))" : urlKey
+        DispatchQueue.global(qos: .utility).async {
+            let boundary = "Boundary-\(UUID().uuidString)"
+            var body = Data()
+
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append("Content-Disposition: form-data; name=\"urlKey\"\r\n\r\n".data(using: .utf8)!)
+            body.append("\(key)\r\n".data(using: .utf8)!)
+
+            var attached = 0
+            for (idx, img) in images.prefix(10).enumerated() {
+                guard let jpegData = Self.prepareImageForVLM(img, maxLongEdge: 720, maxBytes: 42_000) else { continue }
+                body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                body.append("Content-Disposition: form-data; name=\"images\"; filename=\"img_\(idx + 1).jpg\"\r\n".data(using: .utf8)!)
+                body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+                body.append(jpegData)
+                body.append("\r\n".data(using: .utf8)!)
+                attached += 1
+            }
+            guard attached > 0 else { return }
+            body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 15
+            req.httpBody = body
+            URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        }
     }
     
     // MARK: - 智能默认兜底

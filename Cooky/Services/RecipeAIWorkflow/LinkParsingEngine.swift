@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UIKit
 
 /// 云端可热更新的链接解析规则配置（拉取失败时自动使用本地缓存或内置默认规则）
@@ -16,12 +17,13 @@ public struct LinkParsingRulesConfig: Codable {
                 userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
                 useEphemeralSession: true,
                 titlePatterns: [
+                    #""title"\s*:\s*"((?:[^"\\]|\\.){2,120})""#,
                     #"<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']"#,
                     #"<title[^>]*>([^<]+)</title>"#
                 ],
                 descPatterns: [
-                    #"<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']"#,
-                    #""desc"\s*:\s*"([^"]{8,})""#
+                    #""desc"\s*:\s*"((?:[^"\\]|\\.){8,})""#,
+                    #"<meta[^>]+(?:property|name)=["'](?:og:description|description)["'][^>]+content=["']([^"']+)["']"#
                 ],
                 videoPatterns: [
                     #"<meta[^>]+(?:property|name)=["']og:video["'][^>]+content=["']([^"']+)["']"#,
@@ -121,16 +123,66 @@ public struct LinkPlatformRule: Codable {
     public var maxImages: Int?
 }
 
+public struct LinkInspectionMeta {
+    public let urlKey: String
+    public let platform: String
+    public let sourceURL: String
+    public let mediaURLs: [String]
+
+    public init(urlKey: String = "", platform: String = "", sourceURL: String = "", mediaURLs: [String] = []) {
+        self.urlKey = urlKey
+        self.platform = platform
+        self.sourceURL = sourceURL
+        self.mediaURLs = mediaURLs
+    }
+}
+
 public enum LinkInspectionResult {
-    case video(URL)
-    case images([UIImage], contextText: String)
-    case webContent(text: String, coverImage: UIImage?)
+    case video(URL, contextText: String, meta: LinkInspectionMeta)
+    case images([UIImage], contextText: String, meta: LinkInspectionMeta)
+    case webContent(text: String, coverImage: UIImage?, meta: LinkInspectionMeta)
 }
 
 /// 统一链接解析引擎（由云端下发的 LinkParsingRulesConfig 驱动，离线/拉取失败时自动沿用上次缓存）
 public final class LinkParsingEngine {
     public static let shared = LinkParsingEngine()
     private init() {}
+
+    /// 从重定向后的落地 URL 提取永久不变的内容缓存 Key（自动忽略 xhslink 短链与会过期的 xsec_token）
+    public static func canonicalCacheKey(for url: URL) -> (key: String, platform: String) {
+        let abs = url.absoluteString
+        let host = (url.host ?? "").lowercased()
+
+        if host.contains("xiaohongshu.com") || host.contains("xhslink") {
+            if let noteId = firstRegexGroup(in: abs, pattern: #"/(?:explore|discovery/item)/([0-9a-fA-F]{24})"#) {
+                return ("xhs:\(noteId.lowercased())", "xhs")
+            }
+        }
+        if host.contains("douyin.com") || host.contains("iesdouyin.com") {
+            if let awemeId = firstRegexGroup(in: abs, pattern: #"/(?:video|note)/(\d{10,24})"#) {
+                return ("douyin:\(awemeId)", "douyin")
+            }
+        }
+        if host.contains("bilibili.com") || host.contains("b23.tv") {
+            if let bvid = firstRegexGroup(in: abs, pattern: #"(BV[0-9A-Za-z]{10})"#) {
+                return ("bili:\(bvid)", "bilibili")
+            }
+        }
+
+        let normalized = "\(host)\(url.path)".lowercased()
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return ("web:\(hex)", "web")
+    }
+
+    private static func firstRegexGroup(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges >= 2 else { return nil }
+        let r = match.range(at: 1)
+        return r.location != NSNotFound ? ns.substring(with: r) : nil
+    }
 
     public func fetchAndInspectLink(_ targetURL: URL) async throws -> LinkInspectionResult {
         let rulesConfig = CloudKitConfigManager.shared.activeConfig.parsedLinkRules
@@ -143,18 +195,21 @@ public final class LinkParsingEngine {
         let mime = response.mimeType?.lowercased() ?? ""
         let finalURL = response.url ?? targetURL
         let ext = finalURL.pathExtension.lowercased()
+        let canonical = Self.canonicalCacheKey(for: finalURL)
 
         // 1. 直链视频
         if mime.contains("video") || ext == "mp4" || ext == "mov" || ext == "m4v" {
             let dest = FileManager.default.temporaryDirectory.appendingPathComponent("link_download_\(UUID().uuidString).mp4")
             try data.write(to: dest)
-            return .video(dest)
+            let meta = LinkInspectionMeta(urlKey: canonical.key, platform: canonical.platform, sourceURL: finalURL.absoluteString, mediaURLs: [finalURL.absoluteString])
+            return .video(dest, contextText: "", meta: meta)
         }
 
         // 2. 直链图片
         if mime.contains("image") || ["jpg", "jpeg", "png", "webp", "heic"].contains(ext),
            let img = UIImage(data: data) {
-            return .images([img], contextText: "")
+            let meta = LinkInspectionMeta(urlKey: canonical.key, platform: canonical.platform, sourceURL: finalURL.absoluteString, mediaURLs: [finalURL.absoluteString])
+            return .images([img], contextText: "", meta: meta)
         }
 
         // 3. 按重定向后的最终域名重新匹配平台规则
@@ -166,14 +221,14 @@ public final class LinkParsingEngine {
         let rule = matchRule(for: finalURL, in: rulesConfig)
         let referer = finalURL.scheme.map { "\($0)://\(finalURL.host ?? "")/" }
 
-        let ogTitle = extractFirstMatch(in: html, patterns: rule.titlePatterns) ?? ""
-        let ogDesc = extractFirstMatch(in: html, patterns: rule.descPatterns) ?? ""
-        let combinedMeta = [ogTitle, ogDesc]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0 != "小红书" && !$0.contains("安全验证") && !$0.contains("你的生活指南") }
-            .joined(separator: "\n")
+        let ogTitle = extractBestText(in: html, patterns: rule.titlePatterns)
+        let ogDesc = extractBestText(in: html, patterns: rule.descPatterns)
+        var metaParts: [String] = []
+        if !ogTitle.isEmpty { metaParts.append("【标题】\(ogTitle)") }
+        if !ogDesc.isEmpty && ogDesc != ogTitle { metaParts.append("【正文】\n\(ogDesc)") }
+        let combinedMeta = metaParts.joined(separator: "\n")
 
-        // 3a. 视频提取
+        // 3a. 视频提取（同时附带笔记完整标题与正文文案）
         if let videoURLString = extractFirstMatch(in: html, patterns: rule.videoPatterns),
            let videoURL = URL(string: upgradeURLString(unescapeJSONURL(videoURLString))) {
             if let (vData, vResp) = try? await session.data(for: makeBrowserRequest(url: videoURL, referer: referer, userAgent: rule.userAgent)),
@@ -181,7 +236,13 @@ public final class LinkParsingEngine {
                vData.count > 10_000 {
                 let dest = FileManager.default.temporaryDirectory.appendingPathComponent("link_video_\(UUID().uuidString).mp4")
                 try vData.write(to: dest)
-                return .video(dest)
+                let meta = LinkInspectionMeta(
+                    urlKey: canonical.key,
+                    platform: canonical.platform,
+                    sourceURL: finalURL.absoluteString,
+                    mediaURLs: [videoURL.absoluteString]
+                )
+                return .video(dest, contextText: combinedMeta, meta: meta)
             }
         }
 
@@ -249,15 +310,75 @@ public final class LinkParsingEngine {
             }
 
             if !indexedImages.isEmpty {
-                return .images(indexedImages, contextText: combinedMeta)
+                let meta = LinkInspectionMeta(
+                    urlKey: canonical.key,
+                    platform: canonical.platform,
+                    sourceURL: finalURL.absoluteString,
+                    mediaURLs: targetImageURLs.map { $0.absoluteString }
+                )
+                return .images(indexedImages, contextText: combinedMeta, meta: meta)
             }
         }
 
         if !combinedMeta.isEmpty {
-            return .webContent(text: combinedMeta, coverImage: nil)
+            let meta = LinkInspectionMeta(
+                urlKey: canonical.key,
+                platform: canonical.platform,
+                sourceURL: finalURL.absoluteString,
+                mediaURLs: []
+            )
+            return .webContent(text: combinedMeta, coverImage: nil, meta: meta)
         }
 
         throw NSError(domain: "LinkParser", code: -2, userInfo: [NSLocalizedDescriptionKey: "平台触发登录或反爬验证，未获取到图文或视频；请复制带菜名的完整分享文案或保存图片/视频后导入"])
+    }
+
+    /// 提取所有正则命中并解码 JSON/HTML 转义后，优先返回内容最完整的正文文本
+    private func extractBestText(in html: String, patterns: [String]) -> String {
+        var candidates: [String] = []
+        for pat in patterns {
+            for raw in extractAllMatches(in: html, pattern: pat) {
+                let decoded = decodeEscapedText(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !decoded.isEmpty,
+                      decoded != "小红书",
+                      !decoded.contains("安全验证"),
+                      !decoded.contains("你的生活指南"),
+                      !decoded.contains("小红书 - 你的生活兴趣社区") else {
+                    continue
+                }
+                candidates.append(decoded)
+            }
+        }
+        return candidates.max(by: { $0.count < $1.count }) ?? ""
+    }
+
+    private func decodeEscapedText(_ raw: String) -> String {
+        var text = raw
+        // 若包含 JSON 转义（\n, \uXXXX, \"），尝试用 JSONDecoder 精确还原
+        if text.contains("\\") {
+            let wrapped = "\"\(text.replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\r", with: ""))\""
+            if let data = wrapped.data(using: .utf8),
+               let unescaped = try? JSONDecoder().decode(String.self, from: data) {
+                text = unescaped
+            } else {
+                text = text
+                    .replacingOccurrences(of: "\\n", with: "\n")
+                    .replacingOccurrences(of: "\\r", with: "")
+                    .replacingOccurrences(of: "\\t", with: " ")
+                    .replacingOccurrences(of: "\\\"", with: "\"")
+                    .replacingOccurrences(of: "\\/", with: "/")
+                    .replacingOccurrences(of: "\\u002F", with: "/")
+                    .replacingOccurrences(of: "\\u002f", with: "/")
+            }
+        }
+        return text
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#10;", with: "\n")
+            .replacingOccurrences(of: "&#xA;", with: "\n")
     }
 
     private func matchRule(for url: URL, in config: LinkParsingRulesConfig) -> LinkPlatformRule {

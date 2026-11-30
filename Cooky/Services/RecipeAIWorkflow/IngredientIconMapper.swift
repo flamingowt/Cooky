@@ -55,17 +55,22 @@ public struct RemoteIngredientEntry: Codable {
 public struct RemoteIngredientManifest: Codable {
     public let version: Int
     public let upToDate: Bool
+    public let fullSync: Bool?
     public let aliases: [String: String]
     public let ingredients: [RemoteIngredientEntry]
+    public let deletedAliases: [String]?
+    public let deletedIngredients: [String]?
 }
 
-public final class IngredientIconMapper {
+public final class IngredientIconMapper: ObservableObject {
     public static let shared = IngredientIconMapper()
     
+    @Published public private(set) var remoteRevision: Int = 0
     private var mappingDict: [String: IngredientIconInfo] = [:]
     private var aliasMap: [String: String] = [:]
     private var remoteMappingDict: [String: IngredientIconInfo] = [:]
     private var remoteAliasMap: [String: String] = [:]
+    private var remoteEntriesByName: [String: RemoteIngredientEntry] = [:]
     private let remoteLock = NSLock()
     public private(set) var remoteManifestVersion: Int = 0
     public var onUnmatchedIngredient: ((String, IngredientCategory) -> Void)?
@@ -88,31 +93,61 @@ public final class IngredientIconMapper {
     }
     
     // MARK: - Remote Hot-Update
-    public func applyRemoteManifest(_ manifest: RemoteIngredientManifest) {
+    public func applyRemoteManifest(_ manifest: RemoteIngredientManifest, persist: Bool = true) {
         remoteLock.lock()
+        let isFullSync = (manifest.fullSync == true) || (remoteManifestVersion == 0)
         remoteManifestVersion = manifest.version
-        remoteAliasMap = manifest.aliases
-        var newDict: [String: IngredientIconInfo] = [:]
+
+        if isFullSync {
+            remoteAliasMap = manifest.aliases
+            remoteMappingDict = [:]
+            remoteEntriesByName = [:]
+        } else {
+            for aliasKey in (manifest.deletedAliases ?? []) {
+                remoteAliasMap.removeValue(forKey: aliasKey)
+            }
+            for (k, v) in manifest.aliases {
+                remoteAliasMap[k] = v
+            }
+            for ingName in (manifest.deletedIngredients ?? []) {
+                remoteMappingDict.removeValue(forKey: ingName)
+                remoteEntriesByName.removeValue(forKey: ingName)
+            }
+        }
+
         for item in manifest.ingredients {
             let cat = IngredientCategory(rawValue: item.category) ?? .auxiliary
             let icon = item.iconName.isEmpty ? "ing_remote_\(item.name.hashValue)" : item.iconName
-            newDict[item.name] = IngredientIconInfo(
+            remoteMappingDict[item.name] = IngredientIconInfo(
                 name: item.name,
                 englishName: item.englishName,
                 category: cat,
                 iconName: icon
             )
+            remoteEntriesByName[item.name] = item
             if !item.imageUrl.isEmpty {
                 downloadAndCacheImageIfNeeded(iconName: icon, urlString: item.imageUrl)
             }
         }
-        remoteMappingDict = newDict
+
+        let snapshotToSave = RemoteIngredientManifest(
+            version: remoteManifestVersion,
+            upToDate: false,
+            fullSync: true,
+            aliases: remoteAliasMap,
+            ingredients: Array(remoteEntriesByName.values),
+            deletedAliases: nil,
+            deletedIngredients: nil
+        )
         remoteLock.unlock()
         
-        if let url = remoteManifestURL, let data = try? JSONEncoder().encode(manifest) {
+        if persist, let url = remoteManifestURL, let data = try? JSONEncoder().encode(snapshotToSave) {
             try? data.write(to: url, options: .atomic)
         }
-        print("✅ [RemoteIngredients] Applied manifest v\(manifest.version): \(manifest.ingredients.count) items, \(manifest.aliases.count) aliases")
+        DispatchQueue.main.async {
+            self.remoteRevision &+= 1
+        }
+        print("✅ [RemoteIngredients] Applied \(isFullSync ? "full" : "delta") manifest v\(manifest.version): +\(manifest.ingredients.count) items, +\(manifest.aliases.count) aliases (total \(snapshotToSave.ingredients.count) items)")
     }
     
     private func loadRemoteManifestFromDisk() {
@@ -121,7 +156,7 @@ public final class IngredientIconMapper {
               let manifest = try? JSONDecoder().decode(RemoteIngredientManifest.self, from: data) else {
             return
         }
-        applyRemoteManifest(manifest)
+        applyRemoteManifest(manifest, persist: false)
     }
     
     public func cachedRemoteImagePath(for iconName: String) -> String? {
@@ -140,7 +175,35 @@ public final class IngredientIconMapper {
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                   let data, !data.isEmpty else { return }
             try? data.write(to: dest, options: .atomic)
+            DispatchQueue.main.async {
+                DishImageLoader.invalidate(name: iconName)
+                self.remoteRevision &+= 1
+            }
         }.resume()
+    }
+
+    /// 仅供 SwiftUI 视图实时查询（不上报缺失食材），支持热更新下载后即时刷新出图
+    public func passiveIconName(for name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = cleanIngredientName(trimmed)
+
+        remoteLock.lock()
+        let rAliases = remoteAliasMap
+        let rDict = remoteMappingDict
+        remoteLock.unlock()
+
+        let remoteKey = rAliases[normalized] ?? rAliases[trimmed] ?? normalized
+        if let exact = rDict[remoteKey]?.iconName, !exact.isEmpty { return exact }
+        let lookupKey = rAliases[normalized] ?? aliasMap[normalized] ?? normalized
+        if let remoteResolved = rDict[lookupKey]?.iconName, !remoteResolved.isEmpty { return remoteResolved }
+        if let exact = mappingDict[lookupKey]?.iconName, !exact.isEmpty { return exact }
+        for (key, info) in rDict where !key.isEmpty {
+            if normalized.contains(key) || key.contains(normalized), let icon = info.iconName {
+                return icon
+            }
+        }
+        return nil
     }
     
     // MARK: - Public Lookup

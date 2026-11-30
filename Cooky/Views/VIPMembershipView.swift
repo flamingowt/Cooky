@@ -7,6 +7,7 @@ public struct VIPMembershipView: View {
     
     @State private var selectedPlanId: String = "annual"
     @State private var isPurchasing: Bool = false
+    @State private var activeLegalURL: SafariURLItem? = nil
     
     private struct VIPPlan: Identifiable {
         let id: String
@@ -109,6 +110,22 @@ public struct VIPMembershipView: View {
             }
             
             bottomPurchaseBar
+        }
+        .sheet(item: $activeLegalURL) { item in
+            InAppSafariView(url: item.url)
+                .ignoresSafeArea()
+        }
+        .onAppear {
+            AnalyticsManager.shared.trackPageView("vip_membership", properties: ["is_vip": dataManager.isVIP])
+            AnalyticsManager.shared.track(eventName: "vip_exposure", properties: [
+                "is_vip": dataManager.isVIP,
+                "entry_source": "calendar"
+            ])
+        }
+        .onDisappear {
+            AnalyticsManager.shared.trackPageLeave("vip_membership", properties: [
+                "selected_plan_id": selectedPlanId
+            ])
         }
     }
     
@@ -260,6 +277,11 @@ public struct VIPMembershipView: View {
                     
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        AnalyticsManager.shared.track(eventName: "vip_plan_select", properties: [
+                            "plan_id": plan.id,
+                            "plan_title": plan.title,
+                            "price": plan.price
+                        ])
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
                             selectedPlanId = plan.id
                         }
@@ -431,9 +453,22 @@ public struct VIPMembershipView: View {
                 .buttonStyle(ScaleButtonStyle())
             }
             
-            Text("点击立即开通即可体验私厨 VIP 全套尊享特权")
-                .font(.system(size: 10.5))
-                .foregroundColor(Color(uiColor: .tertiaryLabel))
+            HStack(spacing: 4) {
+                Text("开通即同意")
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                Button("《用户与会员协议》") {
+                    activeLegalURL = SafariURLItem(url: CookyLegalURLs.terms)
+                }
+                .foregroundColor(.secondary)
+                Text("与")
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                Button("《隐私政策》") {
+                    activeLegalURL = SafariURLItem(url: CookyLegalURLs.privacy)
+                }
+                .foregroundColor(.secondary)
+            }
+            .font(.system(size: 11))
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 18)
         .padding(.top, 14)
@@ -449,6 +484,11 @@ public struct VIPMembershipView: View {
     private func performPurchase() {
         guard !isPurchasing else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        AnalyticsManager.shared.track(eventName: "vip_click", properties: [
+            "plan_id": selectedPlan.id,
+            "plan_title": selectedPlan.title,
+            "price": selectedPlan.price
+        ])
         isPurchasing = true
         let chosenPlan = selectedPlan
         
@@ -456,6 +496,11 @@ public struct VIPMembershipView: View {
             isPurchasing = false
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dataManager.activateVIP(planName: chosenPlan.title)
+            AnalyticsManager.shared.track(eventName: "vip_purchase_result", properties: [
+                "plan_id": chosenPlan.id,
+                "price": chosenPlan.price,
+                "status": "success"
+            ])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                 dismiss()
             }

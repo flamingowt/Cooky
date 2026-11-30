@@ -46,7 +46,9 @@ public struct DishCardView: View {
                 cardContent(geo: geo)
             }
             .buttonStyle(ScaleCardButtonStyle())
+            .contentShape(RoundedRectangle(cornerRadius: isCompact ? 14 : 18, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: isCompact ? 14 : 18, style: .continuous))
         .jiggle(isJiggling: isEditing && !isCompact && !isDragging, seed: dish.id.hashValue)
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
@@ -67,11 +69,12 @@ public struct DishCardView: View {
         let cornerRadius: CGFloat = isCompact ? 14 : 18
         
         ZStack(alignment: .bottom) {
-            // Dish cover image dynamically sized to current animated geometry
+            // Dish cover image dynamically sized to current animated geometry (禁点击穿透，防止 scaledToFill 溢出邻卡)
             DishImageView(dish.imageName)
                 .scaledToFill()
                 .frame(width: geo.size.width, height: geo.size.height)
                 .clipped()
+                .allowsHitTesting(false)
             
             // Dark gradient overlay for typography readability
             LinearGradient(
@@ -133,6 +136,7 @@ public struct DishCardView: View {
         }
         .frame(width: geo.size.width, height: geo.size.height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Color(uiColor: .systemBackground))

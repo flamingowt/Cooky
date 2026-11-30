@@ -20,10 +20,13 @@ public struct RecipeImportSourcePickerSheet: View {
     // 三分统一卡片高度
     private let cardHeight: CGFloat = 116
     public let startWithLinkEditor: Bool
+    public let prefilledLinkText: String?
     
-    public init(startWithLinkEditor: Bool = false) {
+    public init(startWithLinkEditor: Bool = false, prefilledLinkText: String? = nil) {
         self.startWithLinkEditor = startWithLinkEditor
+        self.prefilledLinkText = prefilledLinkText
         self._isEditingLink = State(initialValue: startWithLinkEditor)
+        self._linkText = State(initialValue: prefilledLinkText ?? "")
     }
     
     public var body: some View {
@@ -69,12 +72,14 @@ public struct RecipeImportSourcePickerSheet: View {
         .fullScreenCover(isPresented: $showCamera) {
             CameraCaptureView(
                 onCaptureImage: { image in
+                    AnalyticsManager.shared.track(eventName: "import_submit", properties: ["kind": "images", "source_tag": "相机拍照", "image_count": 1])
                     dismiss()
                     Task {
                         await workflowManager.processImages(images: [image], sourceTag: "相机拍照")
                     }
                 },
                 onCaptureVideo: { videoURL in
+                    AnalyticsManager.shared.track(eventName: "import_submit", properties: ["kind": "video", "source_tag": "相机录像"])
                     dismiss()
                     Task {
                         await workflowManager.processVideo(url: videoURL, sourceTag: "相机录像")
@@ -94,6 +99,7 @@ public struct RecipeImportSourcePickerSheet: View {
                     
                     if isVideoType {
                         if let movie = try? await item.loadTransferable(type: VideoTransferable.self) {
+                            AnalyticsManager.shared.track(eventName: "import_submit", properties: ["kind": "video", "source_tag": "相册视频"])
                             dismiss()
                             await workflowManager.processVideo(url: movie.url, sourceTag: "相册视频")
                             return
@@ -110,6 +116,7 @@ public struct RecipeImportSourcePickerSheet: View {
                 }
                 
                 if !loadedImages.isEmpty {
+                    AnalyticsManager.shared.track(eventName: "import_submit", properties: ["kind": "images", "source_tag": "相册照片", "image_count": loadedImages.count])
                     dismiss()
                     await workflowManager.processImages(images: loadedImages, sourceTag: "相册照片")
                 }
@@ -117,14 +124,16 @@ public struct RecipeImportSourcePickerSheet: View {
         }
         .onAppear {
             if startWithLinkEditor {
-                if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let hasPrefilled = !(prefilledLinkText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if !hasPrefilled && linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    let clipboardString = UIPasteboard.general.string,
                    !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     linkText = clipboardString
                 }
                 if !isEditingLink {
                     enterLinkEditMode()
-                } else {
+                } else if !hasPrefilled {
+                    // 仅在手动打开且未预填时自动拉起键盘；自动检测到剪贴板分享链接时保持收起，方便一键点击「开始解析」
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         isLinkEditorFocused = true
                     }
@@ -354,6 +363,11 @@ public struct RecipeImportSourcePickerSheet: View {
     private func startParsingLink() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let urlToProcess = linkText
+        AnalyticsManager.shared.track(eventName: "import_submit", properties: [
+            "kind": "link",
+            "source_tag": "链接导入",
+            "link_domain": AnalyticsManager.extractDomain(from: urlToProcess)
+        ])
         dismiss()
         Task {
             await workflowManager.processLink(urlString: urlToProcess)
@@ -436,6 +450,361 @@ struct VideoTransferable: Transferable {
             let copyURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             try FileManager.default.copyItem(at: received.file, to: copyURL)
             return VideoTransferable(url: copyURL)
+        }
+    }
+}
+
+// MARK: - 剪贴板链接浮层卡片（Apple Fluid Sheet 风格，适配小红书 / 抖音 / B站 / 下厨房等全平台）
+/// 检测到剪贴板分享链接切回 App 时展示的底部悬浮玻璃卡片，支持 1:1 拖拽跟手与速度惯性关闭
+public struct ClipboardLinkEnvelopeOverlay: View {
+    public let rawText: String
+    public let onConfirmParse: () -> Void
+    public let onEditLink: () -> Void
+    public let onDismiss: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared: Bool = false
+    @State private var dragOffsetY: CGFloat = 0
+
+    private struct PlatformMeta {
+        let name: String
+        let icon: String
+        let tint: Color
+        let headline: String
+    }
+
+    private var extractedURL: String {
+        if let range = rawText.range(of: #"https?://[^\s]+"#, options: .regularExpression) {
+            return String(rawText[range])
+                .trimmingCharacters(in: CharacterSet(charactersIn: "，。！？、）】」》\"'"))
+        }
+        return rawText
+    }
+
+    private var displaySnippet: String {
+        var cleaned = rawText
+            .replacingOccurrences(of: #"https?://[^\s]+"#, with: "", options: .regularExpression)
+        let boilerplatePatterns = [
+            #"复制本条信息，打开【小红书】App查看精彩内容！"#,
+            #"复制此链接，打开Dou音搜索，直接观看视频！"#,
+            #"复制打开抖音，看看.*?的作品"#,
+            #"打开抖音搜索，直接观看视频"#,
+            #"长按复制此条消息.*?打开抖音"#,
+            #"打开哔哩哔哩.*?观看"#,
+            #"【下厨房】"#,
+            #"，快来看吧！"#,
+            #"[0-9]+\.[0-9]+\s+[a-zA-Z/@#]{3,}\s+"#
+        ]
+        for pattern in boilerplatePatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        cleaned = cleaned
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty {
+            return cleaned
+        }
+        return "已识别剪贴板中的菜谱分享链接，点击即可自动提取食材配比与制作步骤。"
+    }
+
+    private var compactURLHost: String {
+        if let url = URL(string: extractedURL), let host = url.host {
+            let cleanHost = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            let path = url.path
+            if path.isEmpty || path == "/" {
+                return cleanHost
+            }
+            return path.count > 18 ? "\(cleanHost)\(path.prefix(16))…" : "\(cleanHost)\(path)"
+        }
+        return String(extractedURL.prefix(34))
+    }
+
+    private var platform: PlatformMeta {
+        let lower = rawText.lowercased()
+        if lower.contains("xhslink.com") || lower.contains("xiaohongshu.com") || rawText.contains("小红书") {
+            return PlatformMeta(
+                name: "小红书",
+                icon: "book.pages.fill",
+                tint: Color(red: 0.98, green: 0.20, blue: 0.30),
+                headline: "发现小红书菜谱"
+            )
+        } else if lower.contains("v.douyin.com") || lower.contains("douyin.com") || lower.contains("iesdouyin.com") || rawText.contains("抖音") || lower.contains("dou音") {
+            return PlatformMeta(
+                name: "抖音",
+                icon: "play.rectangle.fill",
+                tint: Color(red: 0.11, green: 0.12, blue: 0.16),
+                headline: "发现抖音美食视频"
+            )
+        } else if lower.contains("bilibili.com") || lower.contains("b23.tv") || lower.contains("bili2233.cn") || rawText.contains("哔哩哔哩") || rawText.contains("B站") || rawText.contains("b站") {
+            return PlatformMeta(
+                name: "B 站",
+                icon: "tv.fill",
+                tint: Color(red: 0.98, green: 0.45, blue: 0.60),
+                headline: "发现 B 站烹饪视频"
+            )
+        } else if lower.contains("xiachufang.com") || rawText.contains("下厨房") {
+            return PlatformMeta(
+                name: "下厨房",
+                icon: "flame.fill",
+                tint: Color(red: 0.90, green: 0.35, blue: 0.21),
+                headline: "发现下厨房菜谱"
+            )
+        } else if lower.contains("douguo.com") || rawText.contains("豆果") {
+            return PlatformMeta(
+                name: "豆果美食",
+                icon: "fork.knife",
+                tint: Color(red: 0.96, green: 0.60, blue: 0.14),
+                headline: "发现豆果菜谱"
+            )
+        } else if lower.contains("kuaishou.com") || lower.contains("chenzhongtech.com") || rawText.contains("快手") {
+            return PlatformMeta(
+                name: "快手",
+                icon: "video.fill",
+                tint: Color(red: 0.98, green: 0.32, blue: 0.12),
+                headline: "发现快手美食视频"
+            )
+        } else if lower.contains("mp.weixin.qq.com") {
+            return PlatformMeta(
+                name: "微信文章",
+                icon: "doc.richtext.fill",
+                tint: Color(red: 0.05, green: 0.72, blue: 0.38),
+                headline: "发现公众号菜谱"
+            )
+        } else if lower.contains("meishij.net") || lower.contains("meishichina.com") {
+            return PlatformMeta(
+                name: "美食菜谱",
+                icon: "takeoutbag.and.cup.and.straw.fill",
+                tint: Color(red: 0.88, green: 0.36, blue: 0.22),
+                headline: "发现网页菜谱"
+            )
+        } else if lower.contains("youtube.com") || lower.contains("youtu.be") {
+            return PlatformMeta(
+                name: "YouTube",
+                icon: "play.fill",
+                tint: Color(red: 0.92, green: 0.15, blue: 0.15),
+                headline: "发现 YouTube 烹饪视频"
+            )
+        }
+        return PlatformMeta(
+            name: "分享链接",
+            icon: "link",
+            tint: Color(red: 0.88, green: 0.31, blue: 0.16),
+            headline: "发现剪贴板菜谱链接"
+        )
+    }
+
+    private var scrimOpacity: Double {
+        guard appeared else { return 0 }
+        let progress = max(0.0, min(1.0, 1.0 - Double(max(0, dragOffsetY) / 260.0)))
+        return 0.28 * progress
+    }
+
+    public var body: some View {
+        ZStack(alignment: .bottom) {
+            // 1. 柔和背景压暗遮罩（随手势拖拽实时联动透明度）
+            Color.black.opacity(scrimOpacity)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    dismissWithAnimation()
+                }
+
+            // 2. Apple 风格底部悬浮玻璃卡片（与首页极简卡片体系完全一致）
+            VStack(spacing: 0) {
+                // 顶部极简拖拽条
+                Capsule()
+                    .fill(Color(uiColor: .tertiaryLabel).opacity(0.45))
+                    .frame(width: 36, height: 4.5)
+                    .padding(.top, 10)
+                    .padding(.bottom, 14)
+
+                VStack(alignment: .leading, spacing: 16) {
+                    // 头部：平台图标 + 识别标题 + 关闭按钮
+                    HStack(alignment: .center, spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(platform.tint)
+                                .frame(width: 42, height: 42)
+                                .shadow(color: platform.tint.opacity(0.28), radius: 8, x: 0, y: 4)
+
+                            Image(systemName: platform.icon)
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(platform.headline)
+                                    .font(.system(size: 17, weight: .bold))
+                                    .foregroundColor(.primary)
+                                    .tracking(-0.3)
+
+                                Text(platform.name)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundColor(platform.tint)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(platform.tint.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+
+                            Text("一键提取食材与做法，存入私房菜谱")
+                                .font(.system(size: 12.5, weight: .regular))
+                                .foregroundColor(Color(uiColor: .secondaryLabel))
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismissWithAnimation()
+                        }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(Color(uiColor: .secondaryLabel))
+                                .frame(width: 30, height: 30)
+                                .background(Color(uiColor: .tertiarySystemFill))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 链接内容摘要预览框
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(displaySnippet)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(2)
+                            .lineSpacing(3)
+                            .multilineTextAlignment(.leading)
+
+                        HStack(spacing: 5) {
+                            Image(systemName: "link")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(compactURLHost)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.primary.opacity(0.05), lineWidth: 0.6)
+                    )
+
+                    // 底部主次操作按钮（与 Cooky 极简黑白胶囊风格统一）
+                    HStack(spacing: 10) {
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onEditLink()
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("编辑")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                            .foregroundColor(.primary)
+                            .frame(width: 96, height: 50)
+                            .background(Color(uiColor: .secondarySystemFill))
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(SpringyBadgeButtonStyle())
+
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            onConfirmParse()
+                        }) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                Text("智能解析并入库")
+                                    .font(.system(size: 15.5, weight: .bold))
+                            }
+                            .foregroundColor(Color(uiColor: .systemBackground))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(Color.primary)
+                            .clipShape(Capsule())
+                            .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 5)
+                        }
+                        .buttonStyle(SpringyBadgeButtonStyle())
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .fill(Color(uiColor: .systemBackground))
+                    .shadow(color: Color.black.opacity(0.16), radius: 32, x: 0, y: 12)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 30, style: .continuous)
+                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.7)
+            )
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+            .offset(y: (appeared ? 0 : 340) + dragOffsetY)
+            .opacity(appeared ? 1.0 : 0.0)
+            .gesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { value in
+                        let dy = value.translation.height
+                        if dy < 0 {
+                            // 向上拉动时应用 Apple 物理橡皮筋阻尼（rubber-banding）
+                            let absDy = abs(dy)
+                            dragOffsetY = -((absDy * 140 * 0.45) / (140 + 0.45 * absDy))
+                        } else {
+                            // 向下拉动 1:1 紧贴手指
+                            dragOffsetY = dy
+                        }
+                    }
+                    .onEnded { value in
+                        let dy = value.translation.height
+                        let predicted = value.predictedEndTranslation.height
+                        if dy > 78 || predicted > 140 {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismissWithAnimation()
+                        } else {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                                dragOffsetY = 0
+                            }
+                        }
+                    }
+            )
+        }
+        .onAppear {
+            if reduceMotion {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    appeared = true
+                }
+            } else {
+                // Critically damped Apple sheet spring: 顺滑无多余弹跳
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.92)) {
+                    appeared = true
+                }
+            }
+        }
+    }
+
+    private func dismissWithAnimation() {
+        if reduceMotion {
+            withAnimation(.easeOut(duration: 0.18)) {
+                appeared = false
+            }
+        } else {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.95)) {
+                appeared = false
+                dragOffsetY = 0
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            onDismiss()
         }
     }
 }

@@ -121,13 +121,6 @@ public class RecipeDataManager: ObservableObject {
                 let decoded = try JSONDecoder().decode([DishCategory].self, from: data)
                 if !decoded.isEmpty {
                     self.categories = decoded
-                    // Upgrade rice category if it has fewer than 20 dishes
-                    if let riceIdx = self.categories.firstIndex(where: { $0.id == "rice" }),
-                       let sampleRice = DishCategory.sampleCategories.first(where: { $0.id == "rice" }),
-                       self.categories[riceIdx].dishes.count < 20 {
-                        self.categories[riceIdx] = sampleRice
-                        saveCategories()
-                    }
                 } else {
                     self.categories = DishCategory.sampleCategories
                 }
@@ -164,7 +157,7 @@ public class RecipeDataManager: ObservableObject {
         
         // Load User Info
         if let savedNickname = UserDefaults.standard.string(forKey: userNicknameKey), !savedNickname.isEmpty {
-            self.userNickname = savedNickname
+            self.userNickname = String(savedNickname.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         }
         if let savedBio = UserDefaults.standard.string(forKey: userBioKey) {
             self.userBio = savedBio
@@ -191,7 +184,8 @@ public class RecipeDataManager: ObservableObject {
     
     // MARK: - User Profile Management
     public func updateProfile(nickname: String, bio: String) {
-        self.userNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "船长" : nickname
+        let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userNickname = trimmed.isEmpty ? "船长" : String(trimmed.prefix(4))
         self.userBio = bio
         UserDefaults.standard.set(self.userNickname, forKey: userNicknameKey)
         UserDefaults.standard.set(self.userBio, forKey: userBioKey)
@@ -334,6 +328,97 @@ public class RecipeDataManager: ObservableObject {
             }
             saveCategories()
             showToast("已成功导入「\(dish.name)」")
+        }
+    }
+    
+    // MARK: - Update Existing Dish (Full Edit Persistence)
+    public func updateDish(_ updatedDish: Dish) {
+        var foundOldCatIdx: Int? = nil
+        var foundDishIdx: Int? = nil
+        
+        for (cIdx, cat) in categories.enumerated() {
+            if let dIdx = cat.dishes.firstIndex(where: { $0.id == updatedDish.id }) {
+                foundOldCatIdx = cIdx
+                foundDishIdx = dIdx
+                break
+            }
+        }
+        
+        guard let oldCatIdx = foundOldCatIdx, let dishIdx = foundDishIdx else {
+            addDish(updatedDish, toCategoryId: updatedDish.categoryId)
+            return
+        }
+        
+        let oldCat = categories[oldCatIdx]
+        if oldCat.id == updatedDish.categoryId {
+            var dishes = oldCat.dishes
+            dishes[dishIdx] = updatedDish
+            categories[oldCatIdx] = DishCategory(
+                id: oldCat.id,
+                name: oldCat.name,
+                englishName: oldCat.englishName,
+                subtitle: oldCat.subtitle,
+                updatedTimeAgo: "刚刚",
+                iconName: oldCat.iconName,
+                dishes: dishes
+            )
+        } else {
+            // Move dish to target category
+            var oldDishes = oldCat.dishes
+            oldDishes.remove(at: dishIdx)
+            categories[oldCatIdx] = DishCategory(
+                id: oldCat.id,
+                name: oldCat.name,
+                englishName: oldCat.englishName,
+                subtitle: oldCat.subtitle,
+                updatedTimeAgo: "刚刚",
+                iconName: oldCat.iconName,
+                dishes: oldDishes
+            )
+            if let newCatIdx = categories.firstIndex(where: { $0.id == updatedDish.categoryId }) {
+                let newCat = categories[newCatIdx]
+                var newDishes = newCat.dishes
+                newDishes.insert(updatedDish, at: 0)
+                categories[newCatIdx] = DishCategory(
+                    id: newCat.id,
+                    name: newCat.name,
+                    englishName: newCat.englishName,
+                    subtitle: newCat.subtitle,
+                    updatedTimeAgo: "刚刚",
+                    iconName: newCat.iconName,
+                    dishes: newDishes
+                )
+            }
+        }
+        
+        saveCategories()
+        showToast("已保存「\(updatedDish.name)」")
+    }
+    
+    /// 将用户新选的图片压缩落盘到 Documents 目录，返回可供 DishImageLoader 加载的文件名
+    public static func saveEditedImage(_ image: UIImage, prefix: String) -> String? {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let maxDim: CGFloat = 1600
+        let size = image.size
+        var outputImage = image
+        if max(size.width, size.height) > maxDim, size.width > 0, size.height > 0 {
+            let scale = maxDim / max(size.width, size.height)
+            let newSize = CGSize(width: size.width * scale, height: size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: newSize)
+            outputImage = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+            }
+        }
+        guard let data = outputImage.jpegData(compressionQuality: 0.85) else { return nil }
+        let fileName = "\(prefix)_\(UUID().uuidString.prefix(8)).jpg"
+        let fileURL = docs.appendingPathComponent(fileName)
+        do {
+            try data.write(to: fileURL)
+            return fileName
+        } catch {
+            return nil
         }
     }
     

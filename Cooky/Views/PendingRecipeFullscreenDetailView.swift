@@ -83,7 +83,7 @@ public struct PendingRecipeFullscreenDetailView: View {
                                     .clipped()
                                     .cornerRadius(22)
                             } else {
-                                Image("dish_kungpao")
+                                Image("preset_01_cover")
                                     .resizable()
                                     .scaledToFill()
                                     .frame(height: 230)

@@ -19,7 +19,7 @@
             </div>
             <div class="header-status">
                 <span class="status-dot"></span>
-                <span>本地算力就绪 (macOS AVFoundation & Vision)</span>
+                <span>豆包 API 已接入 (doubao-seed-2-1-lite-260915 · Prompt 2026.11.v7)</span>
             </div>
         </div>
     </header>
@@ -107,8 +107,8 @@
             <div class="card stage-card">
                 <div class="card-header flex-between">
                     <div>
-                        <h2>中间结果 2：专属定制的大模型 Prompt</h2>
-                        <p class="subtitle">已自动将视频时间戳、时长、OCR 字幕及标准输出 JSON Schema 整合进 Prompt 中。</p>
+                        <h2>中间结果 2：App 最新版 Prompt（2026.11.v7，可直接在线微调）</h2>
+                        <p class="subtitle">已与 iOS App（CloudKitConfigManager）保持 100% 同步，支持直接修改后一键调用豆包模型测试效果。</p>
                     </div>
                     <button class="btn btn-secondary" id="btnCopyPrompt">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -120,7 +120,7 @@
                 </div>
 
                 <div class="prompt-box-wrapper">
-                    <pre id="promptText" class="code-block"></pre>
+                    <textarea id="promptText" class="code-block" style="width:100%;min-height:280px;resize:vertical;border:none;outline:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.55;box-sizing:border-box;"></textarea>
                 </div>
             </div>
 
@@ -128,14 +128,24 @@
             <div class="card stage-card highlight-card">
                 <div class="card-header flex-between">
                     <div>
-                        <h2>步骤 3：粘贴大模型返回的 JSON 结果</h2>
-                        <p class="subtitle">将大模型（ChatGPT / Claude / Gemini）返回的纯 JSON 贴在下方，点击继续将自动裁切关键帧并合成菜谱。</p>
+                        <h2>步骤 3：调用豆包模型生成 JSON（或手动粘贴）</h2>
+                        <p class="subtitle">点击下方按钮直接调用 App 同款豆包 API（doubao-seed-2-1-lite-260915）实时识别时序图并输出标准菜谱 JSON。</p>
                     </div>
-                    <button class="btn btn-ghost" id="btnFillDemoJson">✨ 快速填入本片标准示例 JSON</button>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                        <button class="btn btn-primary" id="btnCallDoubao" style="padding:10px 18px;">
+                            <span class="btn-text">🤖 调用豆包生成 JSON</span>
+                            <div class="spinner" id="doubaoSpinner" style="display: none;"></div>
+                        </button>
+                        <button class="btn btn-secondary" id="btnCallDoubaoAndRender" style="padding:10px 16px;">
+                            <span>⚡ 生成并直接合成预览</span>
+                        </button>
+                        <button class="btn btn-ghost" id="btnFillDemoJson">✨ 填入示例 JSON</button>
+                    </div>
                 </div>
+                <div class="status-msg" id="doubaoStatusMsg" style="margin-bottom:10px;font-size:13px;color:#555;"></div>
 
                 <div class="json-input-wrapper">
-                    <textarea id="jsonInput" placeholder="在此粘贴大模型输出的 JSON 格式数据..."></textarea>
+                    <textarea id="jsonInput" placeholder="点击上方「调用豆包生成 JSON」自动填充，或在此粘贴大模型输出的 JSON 数据..."></textarea>
                 </div>
 
                 <div class="actions-row">

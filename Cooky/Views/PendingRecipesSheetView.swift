@@ -43,21 +43,6 @@ public struct PendingRecipesSheetView: View {
             .navigationTitle("待入库")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                #if DEBUG
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: {
-                        debugTargetTaskId = expandedItemId
-                        showDebugSheet = true
-                    }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "ladybug.fill")
-                            Text("Debug")
-                        }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.orange)
-                    }
-                }
-                #endif
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
                         dismiss()
@@ -65,8 +50,28 @@ public struct PendingRecipesSheetView: View {
                     .font(.system(size: 15, weight: .semibold))
                 }
             }
-            .sheet(item: $activeGalleryItem) { galleryItem in
-                pendingStepGalleryOverlay(for: galleryItem)
+            .fullScreenCover(item: $activeGalleryItem) { galleryItem in
+                let allIngs = galleryItem.mainIngredients.map(\.name)
+                    + galleryItem.auxiliaryIngredients.map(\.name)
+                    + galleryItem.seasonings.map(\.name)
+                let sharedSteps: [CookingModeStepEntry] = galleryItem.steps.map { st in
+                    CookingModeStepEntry(
+                        number: st.number,
+                        text: st.text,
+                        isPrepStage: st.stage == "prep",
+                        imageName: nil,
+                        imageData: st.stepImageData ?? galleryItem.coverImageData
+                    )
+                }
+                CookingModeOverlayView(
+                    dishName: galleryItem.title,
+                    steps: sharedSteps,
+                    ingredientNames: allIngs,
+                    initialStepIndex: activeGalleryStepIndex,
+                    onClose: {
+                        activeGalleryItem = nil
+                    }
+                )
             }
             .sheet(item: $selectedItemForImport) { item in
                 CategorySelectionModal(recipeItem: item) { targetCatId in
@@ -148,11 +153,14 @@ public struct PendingRecipesSheetView: View {
                     } else {
                         coverImageView(for: item)
                             .frame(width: 80, height: 80)
+                            .clipped()
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contentShape(Rectangle())
                             .overlay(
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .stroke(Color(uiColor: .separator).opacity(0.3), lineWidth: 0.5)
                             )
+                            .transaction { $0.animation = nil }
                     }
                     
                     VStack(alignment: .leading, spacing: 4) {
@@ -171,11 +179,10 @@ public struct PendingRecipesSheetView: View {
                                     .foregroundColor(.accentColor)
                                     .frame(width: 32, height: 32)
                             } else {
-                                // 专用的展开/收回状态指示图标
                                 Image(systemName: isExpanded ? "chevron.up.circle.fill" : "chevron.down.circle")
-                                    .font(.system(size: 20, weight: .semibold))
+                                    .font(.system(size: 22, weight: .semibold))
                                     .foregroundColor(isExpanded ? .primary : Color(uiColor: .tertiaryLabel))
-                                    .frame(width: 32, height: 32)
+                                    .frame(width: 40, height: 40)
                             }
                         }
                         
@@ -273,6 +280,17 @@ public struct PendingRecipesSheetView: View {
                         }
                     }
                 }
+                .contentShape(Rectangle())
+                .zIndex(10)
+                .onTapGesture {
+                    if item.isPendingOrActive {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        workflowManager.showParsingOverlay = true
+                        dismiss()
+                    } else {
+                        toggleCardExpansion(for: item.id)
+                    }
+                }
                 
                 // MARK: 2. 展开内容 vs 折叠预览
                 if item.isPendingOrActive {
@@ -357,8 +375,11 @@ public struct PendingRecipesSheetView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .frame(height: 220)
+                            .clipped()
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .zIndex(1)
                         
                         // 1. 4-Column Metrics Row（与入库后 DishDetailModalView 一致）
                         HStack(spacing: 0) {
@@ -371,16 +392,18 @@ public struct PendingRecipesSheetView: View {
                         .padding(.bottom, 6)
                         
                         // 2. Ingredients（4列方图网格 + 调料配比横条，与入库后一致）
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 22) {
                             Text("Ingredients")
                                 .font(.system(size: 22, weight: .heavy, design: .serif))
                                 .foregroundColor(.primary)
                             
                             if !item.mainIngredients.isEmpty {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text("主料")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.primary)
+                                VStack(alignment: .leading, spacing: 12) {
+                                    RecipeSectionStyle.ingredientGroupHeader(
+                                        title: "主料",
+                                        count: item.mainIngredients.count,
+                                        accentColor: RecipeSectionStyle.mainColor
+                                    )
                                     
                                     LazyVGrid(
                                         columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
@@ -397,10 +420,14 @@ public struct PendingRecipesSheetView: View {
                             }
                             
                             if !item.auxiliaryIngredients.isEmpty {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text("辅料")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.primary)
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Divider().opacity(0.45)
+                                    RecipeSectionStyle.ingredientGroupHeader(
+                                        title: "辅料",
+                                        count: item.auxiliaryIngredients.count,
+                                        accentColor: RecipeSectionStyle.auxiliaryColor
+                                    )
+                                    .padding(.top, 2)
                                     
                                     LazyVGrid(
                                         columns: Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: 4),
@@ -417,13 +444,22 @@ public struct PendingRecipesSheetView: View {
                             }
                             
                             if !item.seasonings.isEmpty {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text("调料")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(.primary)
+                                let orderedSeasonings = RecipeSectionStyle.sortedByStepOrder(
+                                    item.seasonings,
+                                    name: { $0.name },
+                                    stepTexts: item.steps.map(\.text)
+                                )
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Divider().opacity(0.45)
+                                    RecipeSectionStyle.ingredientGroupHeader(
+                                        title: "调料",
+                                        count: orderedSeasonings.count,
+                                        accentColor: RecipeSectionStyle.seasoningColor
+                                    )
+                                    .padding(.top, 2)
                                     
                                     VStack(spacing: 10) {
-                                        ForEach(item.seasonings) { s in
+                                        ForEach(orderedSeasonings) { s in
                                             seasoningBar(seasoning: s)
                                         }
                                     }
@@ -431,16 +467,38 @@ public struct PendingRecipesSheetView: View {
                             }
                         }
                         
-                        // 3. Steps（与入库后一致：左侧 92×66 缩略图点击看大图 + 右侧步骤序号与正文）
+                        // 3. Steps（分为备菜准备 + 下锅制作，与入库后一致）
                         if !item.steps.isEmpty {
                             VStack(alignment: .leading, spacing: 16) {
                                 Text("Steps")
                                     .font(.system(size: 22, weight: .heavy, design: .serif))
                                     .foregroundColor(.primary)
                                 
-                                VStack(spacing: 14) {
-                                    ForEach(Array(item.steps.enumerated()), id: \.element.id) { idx, step in
-                                        stepRow(step: step, stepIndex: idx, item: item)
+                                let indexed = Array(item.steps.enumerated())
+                                let prepSteps = indexed.filter { $0.element.isPrepStage }
+                                let cookSteps = indexed.filter { !$0.element.isPrepStage }
+                                
+                                VStack(alignment: .leading, spacing: 16) {
+                                    if !prepSteps.isEmpty {
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            RecipeSectionStyle.stepStageHeader(isPrep: true, count: prepSteps.count)
+                                            VStack(spacing: 12) {
+                                                ForEach(prepSteps, id: \.element.id) { idx, step in
+                                                    stepRow(step: step, stepIndex: idx, item: item)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !cookSteps.isEmpty {
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            if !prepSteps.isEmpty { Divider().opacity(0.45) }
+                                            RecipeSectionStyle.stepStageHeader(isPrep: false, count: cookSteps.count)
+                                            VStack(spacing: 12) {
+                                                ForEach(cookSteps, id: \.element.id) { idx, step in
+                                                    stepRow(step: step, stepIndex: idx, item: item)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -477,18 +535,24 @@ public struct PendingRecipesSheetView: View {
                             }
                         }
                         
-                        // 6. 底部轻触收回提示
-                        HStack(spacing: 5) {
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 12, weight: .bold))
-                            Text("轻触卡片任意处收回")
-                                .font(.system(size: 12, weight: .medium))
+                        // 6. 底部轻触收回按钮
+                        Button(action: {
+                            toggleCardExpansion(for: item.id)
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text("轻触收回详情")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
                         }
-                        .foregroundColor(Color(uiColor: .tertiaryLabel))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
                     }
-                    .transition(.opacity)
+                    .transition(.identity)
                     }
                 } else if !item.isNotFood && item.status != .failed {
                     // 折叠状态下的横滑食材小预览
@@ -505,17 +569,10 @@ public struct PendingRecipesSheetView: View {
                         }
                     }
                     .transition(.opacity)
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if item.isPendingOrActive {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    workflowManager.showParsingOverlay = true
-                    dismiss()
-                } else {
-                    // 折叠时点击展开，展开后点击卡片任意地方平滑收回
-                    toggleCardExpansion(for: item.id)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        toggleCardExpansion(for: item.id)
+                    }
                 }
             }
             
@@ -531,23 +588,6 @@ public struct PendingRecipesSheetView: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.red.opacity(0.85))
                 }
-                #if DEBUG
-                Button(action: {
-                    debugTargetTaskId = item.id
-                    showDebugSheet = true
-                }) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "ladybug.fill")
-                        Text("Debug")
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.orange)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.orange.opacity(0.12))
-                    .clipShape(Capsule())
-                }
-                #endif
                 
                 Spacer()
                 
@@ -572,6 +612,11 @@ public struct PendingRecipesSheetView: View {
                     let isRetrying = workflowManager.retryingItemIds.contains(item.id)
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        AnalyticsManager.shared.track(eventName: "pending_reprocess_click", properties: [
+                            "item_id": item.id,
+                            "prev_status": item.status.rawValue,
+                            "source_tag": item.sourceTag
+                        ])
                         Task {
                             await workflowManager.reprocessPendingItem(item)
                         }
@@ -637,18 +682,32 @@ public struct PendingRecipesSheetView: View {
         }
     }
     
-    // MARK: - Cover Image Helper
+    // MARK: - Cover Image Helper (内存缓存解码结果，彻底消除展开/收起时重复解码导致的图片闪烁)
+    private static let coverImageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 60
+        return c
+    }()
+    
     @ViewBuilder
     private func coverImageView(for item: PendingRecipeItem, fitMode: Bool = false) -> some View {
         let baseImg: Image = {
-            if let data = item.coverImageData, let uiImg = UIImage(data: data) {
-                return Image(uiImage: uiImg)
-            } else if item.title.contains("三文鱼") {
+            if let data = item.coverImageData {
+                let key = "\(item.id)_\(data.count)" as NSString
+                if let cached = Self.coverImageCache.object(forKey: key) {
+                    return Image(uiImage: cached)
+                }
+                if let uiImg = UIImage(data: data) {
+                    Self.coverImageCache.setObject(uiImg, forKey: key)
+                    return Image(uiImage: uiImg)
+                }
+            }
+            if item.title.contains("三文鱼") {
                 return Image("ing_salmon")
             } else if item.title.contains("面") {
-                return Image("noodles_beef")
+                return Image("preset_05_cover")
             } else {
-                return Image("dish_kungpao")
+                return Image("preset_01_cover")
             }
         }()
         if fitMode {
@@ -811,10 +870,18 @@ public struct PendingRecipesSheetView: View {
                     .foregroundColor(.primary)
                     .frame(width: 24, alignment: .leading)
                 
-                Text(step.text)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(.primary.opacity(0.88))
-                    .lineSpacing(3)
+                let allIngredientNames = item.mainIngredients.map(\.name)
+                    + item.auxiliaryIngredients.map(\.name)
+                    + item.seasonings.map(\.name)
+                Text(RecipeSectionStyle.highlightedStepText(
+                    step.text,
+                    ingredientNames: allIngredientNames,
+                    baseFont: .system(size: 13.5, weight: .regular),
+                    highlightFont: .system(size: 14, weight: .heavy),
+                    baseColor: Color.primary.opacity(0.72),
+                    highlightColor: Color(red: 0.06, green: 0.06, blue: 0.08)
+                ))
+                    .lineSpacing(3.5)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -824,107 +891,6 @@ public struct PendingRecipesSheetView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color(uiColor: .tertiarySystemGroupedBackground).opacity(0.65))
         )
-    }
-    
-    @ViewBuilder
-    private func pendingStepGalleryOverlay(for item: PendingRecipeItem) -> some View {
-        let stepsWithImages = Array(item.steps.enumerated()).filter { $0.element.stepImageData != nil }
-        ZStack(alignment: .top) {
-            Color.black.opacity(0.92)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        activeGalleryItem = nil
-                    }
-                }
-            
-            VStack(spacing: 0) {
-                HStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: "photo.stack.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.85))
-                        Text("步骤图片与做法")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                    Spacer()
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            activeGalleryItem = nil
-                        }
-                    }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.white.opacity(0.20)))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
-                
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
-                        VStack(spacing: 24) {
-                            // 封面大图
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("成品参考")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.65))
-                                coverImageView(for: item, fitMode: true)
-                                    .frame(maxWidth: .infinity)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            }
-                            .id(-1)
-                            
-                            // 步骤图序列
-                            ForEach(stepsWithImages, id: \.offset) { idx, st in
-                                if let data = st.stepImageData, let img = UIImage(data: data) {
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        HStack {
-                                            Text("STEP \(st.number) · \(st.title)")
-                                                .font(.system(size: 13, weight: .bold))
-                                                .foregroundColor(.white)
-                                            Spacer()
-                                            Text("\(idx + 1) / \(item.steps.count)")
-                                                .font(.system(size: 12, design: .monospaced))
-                                                .foregroundColor(.white.opacity(0.5))
-                                        }
-                                        Image(uiImage: img)
-                                            .resizable()
-                                            .scaledToFit()
-                                            .frame(maxWidth: .infinity)
-                                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                        Text(st.text)
-                                            .font(.system(size: 13.5))
-                                            .foregroundColor(.white.opacity(0.88))
-                                            .lineSpacing(4)
-                                    }
-                                    .id(idx)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 40)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            activeGalleryItem = nil
-                        }
-                    }
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                            withAnimation {
-                                proxy.scrollTo(activeGalleryStepIndex, anchor: .top)
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

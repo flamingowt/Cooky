@@ -32,28 +32,72 @@ public struct DishSeasoningItem: Hashable, Codable {
     }
 }
 
+public enum RecipeStageHelper {
+    /// 当历史菜谱或大模型未显式标注 stage 时，根据动词智能推断是否属于「备菜」阶段
+    public static func inferIsPrep(text: String, title: String = "") -> Bool {
+        let combined = title + " " + text
+        let cookKeywords = ["热锅", "下锅", "翻炒", "爆香", "煎至", "油炸", "焖", "炖", "收汁", "出锅", "装盘", "大火", "中小火", "小火", "中火", "炒香", "炒匀", "炒至", "倒入锅", "放入锅", "烤箱", "蒸熟", "煮沸", "淋入", "撒上"]
+        let prepKeywords = ["备菜", "洗净", "清洗", "改刀", "切块", "切片", "切丝", "切丁", "切段", "切碎", "剁", "拍碎", "去皮", "去骨", "去腥", "腌制", "抓匀", "浸泡", "泡发", "调汁", "调料汁", "料汁", "焯水", "冷水下锅", "准备", "打散", "备用"]
+        let hasCook = cookKeywords.contains { combined.contains($0) }
+        let hasPrep = prepKeywords.contains { combined.contains($0) }
+        if hasPrep && !hasCook { return true }
+        if hasCook { return false }
+        return false
+    }
+}
+
 public struct DishStepItem: Hashable, Codable {
     public let number: String
     public let text: String
     public let imageName: String
+    /// "prep" = 备菜准备, "cook" = 下锅制作
+    public let stage: String?
     
-    public init(number: String, text: String, imageName: String) {
+    public init(number: String, text: String, imageName: String, stage: String? = nil) {
         self.number = number
         self.text = text
         self.imageName = imageName
+        self.stage = stage
+    }
+    
+    public var isPrepStage: Bool {
+        if let s = stage?.lowercased() {
+            if s == "prep" || s == "备菜" { return true }
+            if s == "cook" || s == "制作" { return false }
+        }
+        return RecipeStageHelper.inferIsPrep(text: text)
     }
 }
 
 public enum DishImageLoader {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 180
+        return c
+    }()
+    
+    public static func invalidate(name: String) {
+        guard !name.isEmpty else { return }
+        cache.removeObject(forKey: name as NSString)
+    }
+
     public static func uiImage(for name: String) -> UIImage? {
+        guard !name.isEmpty else { return nil }
+        let key = name as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
         if let asset = UIImage(named: name) {
+            cache.setObject(asset, forKey: key)
             return asset
         }
         if let remotePath = IngredientIconMapper.shared.cachedRemoteImagePath(for: name),
            let remoteImg = UIImage(contentsOfFile: remotePath) {
+            cache.setObject(remoteImg, forKey: key)
             return remoteImg
         }
         if name.hasPrefix("/"), let fileImg = UIImage(contentsOfFile: name) {
+            cache.setObject(fileImg, forKey: key)
             return fileImg
         }
         let fileName = (name as NSString).lastPathComponent
@@ -61,6 +105,7 @@ public enum DishImageLoader {
            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             let candidate = docs.appendingPathComponent(fileName).path
             if let docImg = UIImage(contentsOfFile: candidate) {
+                cache.setObject(docImg, forKey: key)
                 return docImg
             }
         }
@@ -94,6 +139,7 @@ public struct IngredientThumbnailView: View {
     public let cornerRadius: CGFloat
     public let fillHeight: CGFloat?
     public let isSquareFill: Bool
+    @ObservedObject private var mapper = IngredientIconMapper.shared
     
     public init(name: String, imageName: String, size: CGFloat = 44, cornerRadius: CGFloat = 10, fillHeight: CGFloat? = nil, isSquareFill: Bool = false) {
         self.name = name
@@ -103,28 +149,41 @@ public struct IngredientThumbnailView: View {
         self.fillHeight = fillHeight
         self.isSquareFill = isSquareFill
     }
+
+    private var resolvedUIImage: UIImage? {
+        _ = mapper.remoteRevision
+        if !imageName.isEmpty, let img = DishImageLoader.uiImage(for: imageName) {
+            return img
+        }
+        if let dynamicIcon = mapper.passiveIconName(for: name),
+           let img = DishImageLoader.uiImage(for: dynamicIcon) {
+            return img
+        }
+        return nil
+    }
     
-    private var shortLabel: String {
+    private var fullLabel: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.count <= 2 { return trimmed }
-        return String(trimmed.prefix(2))
+        return trimmed.isEmpty ? "料" : trimmed
     }
     
     @ViewBuilder
     private var fillContent: some View {
-        if !imageName.isEmpty, let uiImg = DishImageLoader.uiImage(for: imageName) {
+        if let uiImg = resolvedUIImage {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFill()
         } else {
             ZStack {
                 Color(red: 0.945, green: 0.941, blue: 0.922)
-                Text(shortLabel.isEmpty ? "料" : shortLabel)
-                    .font(.system(size: 15, weight: .semibold))
+                Text(fullLabel)
+                    .font(.system(size: fullLabel.count <= 3 ? 15 : 13, weight: .semibold))
                     .foregroundColor(Color(red: 0.22, green: 0.22, blue: 0.22))
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(3)
                     .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
             }
         }
     }
@@ -143,7 +202,7 @@ public struct IngredientThumbnailView: View {
                 .overlay { fillContent }
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else if !imageName.isEmpty, let uiImg = DishImageLoader.uiImage(for: imageName) {
+        } else if let uiImg = resolvedUIImage {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFill()
@@ -155,12 +214,14 @@ public struct IngredientThumbnailView: View {
                     .fill(Color(red: 0.925, green: 0.925, blue: 0.915))
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(Color.black.opacity(0.06), lineWidth: 0.8)
-                Text(shortLabel.isEmpty ? "料" : shortLabel)
-                    .font(.system(size: size >= 46 ? 13 : 11.5, weight: .bold))
+                Text(fullLabel)
+                    .font(.system(size: size >= 46 ? (fullLabel.count <= 3 ? 13 : 11) : 10.5, weight: .bold))
                     .foregroundColor(Color(red: 0.25, green: 0.25, blue: 0.25))
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-                    .padding(.horizontal, 3)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.55)
+                    .lineLimit(3)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
             }
             .frame(width: size, height: size)
         }
@@ -188,6 +249,24 @@ public struct Dish: Identifiable, Hashable, Codable {
     public let customChefNotes: [String]?
     public let customDifficulty: String?
     public let isAIGenerated: Bool
+    public let sourceURL: String?
+
+    /// 从 sourceURL（或包含链接的分享文案）中提取首个可跳转的 http/https URL
+    public var extractedSourceURL: URL? {
+        guard let raw = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let direct = URL(string: raw), let scheme = direct.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return direct
+        }
+        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            let range = NSRange(raw.startIndex..., in: raw)
+            if let match = detector.firstMatch(in: raw, options: [], range: range), let url = match.url {
+                return url
+            }
+        }
+        return nil
+    }
     
     /// 烹饪难度 Tag (中英文)
     public var difficulty: String {
@@ -289,18 +368,18 @@ public struct Dish: Identifiable, Hashable, Codable {
         ]
     }
     
-    /// 4. 制作步骤 (一行一句步骤，带图)
-    public var stepList: [(number: String, text: String, imageName: String)] {
+    /// 4. 制作步骤 (分为备菜准备与下锅制作两阶段，带图)
+    public var stepList: [DishStepItem] {
         if let customSteps, !customSteps.isEmpty {
-            return customSteps.map { ($0.number, $0.text, $0.imageName) }
+            return customSteps
         }
         let firstIng = ingredients.first ?? "主食材"
         let secondIng = ingredients.dropFirst().first ?? "辅料"
         return [
-            ("01", "将\(firstIng)洗净擦干，均匀淋入调料腌制入味。", imageName),
-            ("02", "热锅下少许油，将腌制好的\(firstIng)下锅慢煎至焦香。", "dish_kungpao"),
-            ("03", "下入\(secondIng)与特调豉油，中小火翻拌慢煨收汁。", "dish_mapo"),
-            ("04", "盛出趁热淋在主食上，点缀新鲜香草即可享用。", "rice_claypot")
+            DishStepItem(number: "01", text: "将\(firstIng)洗净擦干，均匀淋入调料腌制 10 分钟入味。", imageName: imageName, stage: "prep"),
+            DishStepItem(number: "02", text: "热锅下少许油，将腌制好的\(firstIng)下锅慢煎至焦香。", imageName: "preset_01_step_2", stage: "cook"),
+            DishStepItem(number: "03", text: "下入\(secondIng)与特调豉油，中小火翻拌慢煨 5 分钟收汁。", imageName: "preset_01_step_3", stage: "cook"),
+            DishStepItem(number: "04", text: "盛出趁热淋在主食上，点缀新鲜香草即可享用。", imageName: "preset_01_step_4", stage: "cook")
         ]
     }
     
@@ -359,7 +438,8 @@ public struct Dish: Identifiable, Hashable, Codable {
         customSteps: [DishStepItem]? = nil,
         customChefNotes: [String]? = nil,
         customDifficulty: String? = nil,
-        isAIGenerated: Bool = false
+        isAIGenerated: Bool = false,
+        sourceURL: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -381,6 +461,7 @@ public struct Dish: Identifiable, Hashable, Codable {
         self.customChefNotes = customChefNotes
         self.customDifficulty = customDifficulty
         self.isAIGenerated = isAIGenerated
+        self.sourceURL = sourceURL
     }
     
     public init(from decoder: Decoder) throws {
@@ -405,6 +486,7 @@ public struct Dish: Identifiable, Hashable, Codable {
         customChefNotes = try c.decodeIfPresent([String].self, forKey: .customChefNotes)
         customDifficulty = try c.decodeIfPresent(String.self, forKey: .customDifficulty)
         isAIGenerated = try c.decodeIfPresent(Bool.self, forKey: .isAIGenerated) ?? false
+        sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
     }
 }
 

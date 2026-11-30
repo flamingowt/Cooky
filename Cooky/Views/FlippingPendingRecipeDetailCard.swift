@@ -100,7 +100,7 @@ public struct FlippingPendingRecipeDetailCard: View {
                                     .clipped()
                                     .cornerRadius(18)
                             } else {
-                                Image("dish_kungpao")
+                                Image("preset_01_cover")
                                     .resizable()
                                     .scaledToFill()
                                     .frame(height: 200)

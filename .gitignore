@@ -9,4 +9,11 @@ cooky-admin/data/
 cooky-admin/uploads/
 cooky-admin/.env
 Cooky/Secrets.xcconfig
+build/
+build_device/
+build_sim/
+cooky_promo_video/
+cooky-appstore-promo/
+cooky-preview-video/
+doc/regen_85_ingredients_images/
 

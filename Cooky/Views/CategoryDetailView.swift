@@ -88,15 +88,20 @@ public struct CategoryDetailView: View {
     @State private var touchCenterOffset: CGPoint = .zero
     @State private var isDropping: Bool = false
     @State private var dropTargetScreenPosition: CGPoint = .zero
+    @State private var dragInitialScrollY: CGFloat = 0
+    @State private var dragInitialGridOriginGlobal: CGPoint = .zero
     
     // ScrollView reference & 120Hz display link driver
     @State private var localScrollView: UIScrollView? = nil
     @State private var displayLinkDriver = DisplayLinkDriver()
     @State private var hasTriggeredPullDownDismiss: Bool = false
     @State private var gridOriginGlobal: CGPoint = .zero
+    @State private var hasMeasuredGridOrigin: Bool = false
+    @State private var isHorizontalSwipingBack: Bool = false
+    @State private var suppressCardTapUntil: Date = .distantPast
 
     private var effectiveGridOriginGlobal: CGPoint {
-        if gridOriginGlobal.y > 0 {
+        if hasMeasuredGridOrigin {
             return gridOriginGlobal
         }
         let safeTop = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 59
@@ -139,16 +144,23 @@ public struct CategoryDetailView: View {
         dataManager.categories.first(where: { $0.id == category.id }) ?? category
     }
     
-    // Real-time slot center calculation accounting for scrollview content offset
+    // Real-time slot center calculation in global screen coordinates (120Hz live during Finger-2 scrolling!)
     private func slotCenter(for slot: Int) -> CGPoint {
         let col = slot % 2
         let row = slot / 2
-        let currentScrollY = displayLinkDriver.scrollView?.contentOffset.y ?? 0
-        let safeTop = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.safeAreaInsets.top ?? 59
-        let baseGridTop: CGFloat = safeTop + 58 + 4
-        let currentGridTop = baseGridTop - currentScrollY
-        let x = padding + CGFloat(col) * colStep + colWidth / 2.0
-        let y = currentGridTop + CGFloat(row) * rowStep + itemHeight / 2.0
+        let originX: CGFloat
+        let originY: CGFloat
+        if draggedDishId != nil && hasMeasuredGridOrigin {
+            let liveScrollY = displayLinkDriver.scrollView?.contentOffset.y ?? dragInitialScrollY
+            originX = dragInitialGridOriginGlobal.x
+            originY = dragInitialGridOriginGlobal.y - (liveScrollY - dragInitialScrollY)
+        } else {
+            let origin = effectiveGridOriginGlobal
+            originX = origin.x
+            originY = origin.y
+        }
+        let x = originX + CGFloat(col) * colStep + colWidth / 2.0
+        let y = originY + CGFloat(row) * rowStep + itemHeight / 2.0
         return CGPoint(x: x, y: y)
     }
     
@@ -258,6 +270,7 @@ public struct CategoryDetailView: View {
                                         FannedCardItemView(dish: dish)
                                             .scaleEffect(x: isExpanded ? (colWidth / 98.0) : 1.0, y: isExpanded ? (itemHeight / 142.0) : 1.0)
                                             .opacity(isExpanded ? 0.0 : 1.0)
+                                            .allowsHitTesting(false)
                                     } else if index < 6 {
                                         gridDishCard(dish: dish, index: index, isBeingDragged: isBeingDragged)
                                             .scaleEffect(x: isExpanded ? 1.0 : (98.0 / colWidth), y: isExpanded ? 1.0 : (142.0 / itemHeight))
@@ -278,9 +291,9 @@ public struct CategoryDetailView: View {
                                     animationNamespace: animationNamespace
                                 ))
                                 .opacity((isCurrentlyFlippedOpen || isBeingDragged) ? 0.0 : 1.0)
+                                .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                 .id("dish_\(index)")
                                 .offset(visualOffset)
-                                .animation(isBeingDragged ? nil : .spring(response: 0.35, dampingFraction: 0.82), value: visualOffset)
                                 .zIndex(isBeingDragged ? 999 : (index < 3 ? Double((index + 1) * 10) : Double(currentCategory.dishes.count - index)))
                                 .overlay {
                                     ReorderableCardGestureView(
@@ -315,9 +328,11 @@ public struct CategoryDetailView: View {
                                 Color.clear
                                     .onAppear {
                                         gridOriginGlobal = origin
+                                        hasMeasuredGridOrigin = true
                                     }
                                     .onChange(of: origin) { newOrigin in
                                         gridOriginGlobal = newOrigin
+                                        hasMeasuredGridOrigin = true
                                     }
                             }
                         )
@@ -364,6 +379,29 @@ public struct CategoryDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            // 全屏右滑返回上一级菜单，且右滑过程中彻底屏蔽菜谱卡片点击，防止误打开
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 14, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard isExpanded && !dataManager.isEditing && selectedDishId == nil && draggedDishId == nil else { return }
+                        if value.translation.width > 12 && value.translation.width > abs(value.translation.height) * 1.15 {
+                            isHorizontalSwipingBack = true
+                            suppressCardTapUntil = Date().addingTimeInterval(0.45)
+                        }
+                    }
+                    .onEnded { value in
+                        let wasSwipingRight = isHorizontalSwipingBack
+                        isHorizontalSwipingBack = false
+                        guard isExpanded && !dataManager.isEditing && selectedDishId == nil && draggedDishId == nil else { return }
+                        if value.translation.width > 48 && value.translation.width > abs(value.translation.height) * 1.15 {
+                            suppressCardTapUntil = Date().addingTimeInterval(0.55)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onBack()
+                        } else if wasSwipingRight {
+                            suppressCardTapUntil = Date().addingTimeInterval(0.25)
+                        }
+                    }
+            )
             
             // Dedicated Left Edge Interactive Swipe-Back Strip (Screen Left Edge -> Swipe Right to Return)
             if isExpanded && !dataManager.isEditing && selectedDishId == nil {
@@ -373,9 +411,17 @@ public struct CategoryDetailView: View {
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                            .onChanged { value in
+                                if value.translation.width > 8 {
+                                    isHorizontalSwipingBack = true
+                                    suppressCardTapUntil = Date().addingTimeInterval(0.45)
+                                }
+                            }
                             .onEnded { value in
+                                isHorizontalSwipingBack = false
                                 guard isExpanded && !dataManager.isEditing && selectedDishId == nil else { return }
-                                if value.translation.width > 38 && value.translation.width > abs(value.translation.height) * 1.15 {
+                                if value.translation.width > 34 && value.translation.width > abs(value.translation.height) * 1.1 {
+                                    suppressCardTapUntil = Date().addingTimeInterval(0.55)
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     onBack()
                                 }
@@ -383,27 +429,38 @@ public struct CategoryDetailView: View {
                     )
             }
             
-            // Floating Dragged Card Overlay (Follows Finger 1 Globally in screen coordinates; unaffected by Finger 2 scrolling)
+            // Floating Dragged Card Overlay (Follows Finger 1 Globally in exact screen coordinates; unaffected by Finger 2 scrolling)
             if let draggedId = draggedDishId,
                let draggedDish = currentCategory.dishes.first(where: { $0.id == draggedId }) {
-                DishCardView(
-                    dish: draggedDish,
-                    isCompact: false,
-                    isEditing: true,
-                    isDragging: true,
-                    index: hoverIndex,
-                    onCardTapWithFrame: { _ in },
-                    onDelete: {},
-                    onLongPress: {}
-                )
-                .frame(width: colWidth, height: itemHeight)
-                .scaleEffect(1.08)
-                .shadow(color: Color.black.opacity(0.32), radius: 24, x: 0, y: 14)
-                .position(currentFloatingPosition)
+                GeometryReader { overlayGeo in
+                    let globalOrigin = overlayGeo.frame(in: .global).origin
+                    let localPos = CGPoint(
+                        x: currentFloatingPosition.x - globalOrigin.x,
+                        y: currentFloatingPosition.y - globalOrigin.y
+                    )
+                    DishCardView(
+                        dish: draggedDish,
+                        isCompact: false,
+                        isEditing: true,
+                        isDragging: true,
+                        index: hoverIndex,
+                        onCardTapWithFrame: { _ in },
+                        onDelete: {},
+                        onLongPress: {}
+                    )
+                    .frame(width: colWidth, height: itemHeight)
+                    .scaleEffect(isDropping ? 1.0 : 1.06)
+                    .shadow(
+                        color: Color.black.opacity(isDropping ? 0.08 : 0.28),
+                        radius: isDropping ? 6 : 22,
+                        x: 0,
+                        y: isDropping ? 3 : 12
+                    )
+                    .position(localPos)
+                }
                 .ignoresSafeArea()
                 .zIndex(9999)
                 .allowsHitTesting(false)
-                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isDropping)
             }
         }
     }
@@ -418,14 +475,30 @@ public struct CategoryDetailView: View {
             isDragging: isBeingDragged,
             index: index,
             onCardTapWithFrame: { frame in
-                if isExpanded && !isBeingDragged && draggedDishId == nil {
+                if isExpanded && !isBeingDragged && draggedDishId == nil && !isHorizontalSwipingBack && Date() > suppressCardTapUntil {
+                    AnalyticsManager.shared.track(eventName: "dish_card_click", properties: [
+                        "dish_id": dish.id,
+                        "dish_name": dish.name,
+                        "category_id": currentCategory.id,
+                        "position_index": index
+                    ])
                     onSelectDish(dish, frame)
                 }
             },
             onDelete: {
+                AnalyticsManager.shared.track(eventName: "dish_edit_action", properties: [
+                    "action": "delete",
+                    "dish_id": dish.id,
+                    "category_id": currentCategory.id
+                ])
                 dataManager.deleteDish(dishId: dish.id, in: currentCategory.id)
             },
             onLongPress: {
+                AnalyticsManager.shared.track(eventName: "dish_edit_action", properties: [
+                    "action": "enter_edit",
+                    "dish_id": dish.id,
+                    "category_id": currentCategory.id
+                ])
                 dataManager.enterEditMode()
             }
         )
@@ -485,6 +558,8 @@ public struct CategoryDetailView: View {
     
     private func handleDragBegan(dish: Dish, index: Int, touchLocation: CGPoint) {
         guard draggedDishId == nil else { return }
+        dragInitialScrollY = displayLinkDriver.scrollView?.contentOffset.y ?? 0
+        dragInitialGridOriginGlobal = effectiveGridOriginGlobal
         draggedDishId = dish.id
         dragStartIndex = index
         hoverIndex = index
@@ -517,44 +592,50 @@ public struct CategoryDetailView: View {
         
         let from = dragStartIndex
         let to = hoverIndex
-        
         let targetCenter = slotCenter(for: to)
-        dropTargetScreenPosition = targetCenter
-        isDropping = true
         
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-            // Animate floating card to target slot center
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            dropTargetScreenPosition = targetCenter
+            isDropping = true
         }
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            if from != to {
-                dataManager.moveDish(in: currentCategory.id, from: from, to: to, autoSave: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                if from != to {
+                    dataManager.moveDish(in: currentCategory.id, from: from, to: to, autoSave: true)
+                }
+                draggedDishId = nil
+                isDropping = false
+                dragStartIndex = 0
+                hoverIndex = 0
             }
-            draggedDishId = nil
-            isDropping = false
-            dragStartIndex = 0
-            hoverIndex = 0
         }
     }
     
     private func handleDragCancelled(dish: Dish) {
-        guard draggedDishId == dish.id else { return }
+        guard draggedDishId == dish.id, !isDropping else { return }
         displayLinkDriver.stop()
         let targetCenter = slotCenter(for: dragStartIndex)
-        dropTargetScreenPosition = targetCenter
-        isDropping = true
         
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-            // Animate back to original slot
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            hoverIndex = dragStartIndex
+            dropTargetScreenPosition = targetCenter
+            isDropping = true
         }
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-            draggedDishId = nil
-            isDropping = false
-            dragStartIndex = 0
-            hoverIndex = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                draggedDishId = nil
+                isDropping = false
+                dragStartIndex = 0
+                hoverIndex = 0
+            }
         }
     }
     

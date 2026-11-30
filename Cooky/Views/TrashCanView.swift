@@ -59,6 +59,11 @@ public struct TrashCanView: View {
                                         
                                         Button(action: {
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            AnalyticsManager.shared.track(eventName: "trash_action", properties: [
+                                                "action": "restore",
+                                                "item_type": "category",
+                                                "item_id": item.id
+                                            ])
                                             dataManager.restoreCategory(item: item)
                                         }) {
                                             Text("还原")
@@ -107,6 +112,11 @@ public struct TrashCanView: View {
                                         
                                         Button(action: {
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                            AnalyticsManager.shared.track(eventName: "trash_action", properties: [
+                                                "action": "restore",
+                                                "item_type": "dish",
+                                                "item_id": item.id
+                                            ])
                                             dataManager.restoreDish(item: item)
                                         }) {
                                             Text("还原")

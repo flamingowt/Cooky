@@ -1,4 +1,4 @@
-feidao-digital.cn, www.feidao-digital.cn {
+cooky.feidao-digital.cn {
     reverse_proxy 127.0.0.1:8787
 }
 
@@ -9,4 +9,3 @@ nas.feidao-digital.cn {
 nas-cooky.feidao-digital.cn {
     reverse_proxy 127.0.0.1:18787
 }
-

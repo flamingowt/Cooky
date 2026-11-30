@@ -137,7 +137,9 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
         
         @objc func handleGesture(_ gesture: UILongPressGestureRecognizer) {
             guard parent.isEnabled else { return }
-            let windowLocation = gesture.location(in: nil)
+            let windowLocation = gesture.numberOfTouches > 0
+                ? gesture.location(ofTouch: 0, in: nil)
+                : gesture.location(in: nil)
             
             switch gesture.state {
             case .began:

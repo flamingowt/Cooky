@@ -180,8 +180,130 @@ async function pullOnce() {
       }
     }
 
+    // 3. Pull recipe cache, LLM parse logs & archive media to NAS disk
+    let archivedMediaCount = 0;
+    try {
+      const archRes = await fetch(`${syncSourceUrl}/admin/api/sync/archive-tasks?limit=30`, { headers });
+      if (archRes.ok) {
+        const archData = await archRes.json();
+        const nasRoot = path.join(path.dirname(UPLOAD_DIR), "nas_archive");
+        if (!fs.existsSync(nasRoot)) fs.mkdirSync(nasRoot, { recursive: true });
+
+        // Mirror recipe_url_cache
+        if (Array.isArray(archData.caches) && archData.caches.length > 0) {
+          const upsertCache = db.prepare(`
+            INSERT INTO recipe_url_cache (
+              url_key, platform, source_url, dish_name, prompt_version,
+              recipe_json, context_text, hit_count, is_manual_edited,
+              media_archived, nas_archive_path, last_hit_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(url_key) DO UPDATE SET
+              source_url = excluded.source_url,
+              dish_name = excluded.dish_name,
+              prompt_version = excluded.prompt_version,
+              recipe_json = excluded.recipe_json,
+              context_text = excluded.context_text,
+              hit_count = excluded.hit_count,
+              is_manual_edited = excluded.is_manual_edited,
+              last_hit_at = excluded.last_hit_at,
+              updated_at = excluded.updated_at
+          `);
+          db.transaction((rows) => {
+            for (const c of rows) {
+              upsertCache.run(
+                c.url_key, c.platform || "", c.source_url || "", c.dish_name || "",
+                c.prompt_version || "", c.recipe_json || "{}", c.context_text || "",
+                c.hit_count || 0, c.is_manual_edited ? 1 : 0, c.media_archived ? 1 : 0,
+                c.nas_archive_path || "", c.last_hit_at || null, c.created_at, c.updated_at
+              );
+            }
+          })(archData.caches);
+        }
+
+        // Pull incremental llm_parse_logs
+        let lastLogId = parseInt(getSetting("sync_last_llm_log_id", "0"), 10) || 0;
+        if (Array.isArray(archData.logs) && archData.logs.length > 0) {
+          const insLog = db.prepare(`
+            INSERT INTO llm_parse_logs (
+              app_id, device_id, url_key, kind, prompt_version, model_name,
+              cache_hit, input_context_text, input_ocr_text, output_json,
+              status, error_message, duration_ms, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          db.transaction((rows) => {
+            for (const l of rows) {
+              if (l.id <= lastLogId) continue;
+              insLog.run(
+                l.app_id || "cooky", l.device_id || "", l.url_key || "", l.kind || "",
+                l.prompt_version || "", l.model_name || "", l.cache_hit ? 1 : 0,
+                l.input_context_text || "", l.input_ocr_text || "", l.output_json || "",
+                l.status || "completed", l.error_message || "", l.duration_ms || 0, l.created_at
+              );
+              if (l.id > lastLogId) lastLogId = l.id;
+            }
+          })(archData.logs);
+          setSetting("sync_last_llm_log_id", String(lastLogId));
+        }
+
+        // Download pending media archive tasks to NAS local disk and ACK ECS for cleanup
+        for (const task of archData.tasks || []) {
+          const safeKey = String(task.url_key || `task_${task.id}`).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+          const targetDir = path.join(nasRoot, safeKey);
+          if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+
+          let savedAny = false;
+          // 1) Download temp compressed images uploaded by mobile app to ECS
+          if (task.temp_bundle_path) {
+            const files = String(task.temp_bundle_path).split(",").map((s) => s.trim()).filter(Boolean);
+            for (const fname of files) {
+              try {
+                const r = await fetch(`${syncSourceUrl}/admin/api/sync/temp-media/${encodeURIComponent(path.basename(fname))}`, { headers });
+                if (r.ok) {
+                  const buf = Buffer.from(await r.arrayBuffer());
+                  if (buf.length > 0) {
+                    fs.writeFileSync(path.join(targetDir, path.basename(fname)), buf);
+                    savedAny = true;
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+          // 2) Also try downloading fresh original media URLs using NAS broadband
+          let mediaUrls = [];
+          try { mediaUrls = JSON.parse(task.media_urls_json || "[]"); } catch (_) {}
+          for (let idx = 0; idx < Math.min(mediaUrls.length, 12); idx++) {
+            const u = mediaUrls[idx];
+            if (!u || !/^https?:\/\//i.test(u)) continue;
+            try {
+              const r = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)" } });
+              if (r.ok) {
+                const buf = Buffer.from(await r.arrayBuffer());
+                const ct = (r.headers.get("content-type") || "").toLowerCase();
+                const ext = ct.includes("video") ? "mp4" : ct.includes("png") ? "png" : ct.includes("webp") ? "webp" : "jpg";
+                if (buf.length > 1000) {
+                  fs.writeFileSync(path.join(targetDir, `orig_${String(idx + 1).padStart(2, "0")}.${ext}`), buf);
+                  savedAny = true;
+                }
+              }
+            } catch (_) {}
+          }
+
+          if (savedAny) {
+            archivedMediaCount++;
+            const relPath = `/uploads/nas_archive/${safeKey}`;
+            db.prepare("UPDATE recipe_url_cache SET media_archived = 1, nas_archive_path = ? WHERE url_key = ?").run(relPath, task.url_key);
+            await fetch(`${syncSourceUrl}/admin/api/sync/archive-ack`, {
+              method: "POST",
+              headers: { ...headers, "Content-Type": "application/json" },
+              body: JSON.stringify({ taskId: task.id, urlKey: task.url_key, nasArchivePath: relPath }),
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch (_) {}
+
     setSetting("sync_last_at", new Date().toISOString());
-    return { ok: true, pulledEvents, lastSyncedEventId: afterId };
+    return { ok: true, pulledEvents, archivedMediaCount, lastSyncedEventId: afterId };
   } catch (err) {
     lastSyncError = err.message || String(err);
     return { ok: false, error: lastSyncError };

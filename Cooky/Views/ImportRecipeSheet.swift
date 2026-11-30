@@ -26,11 +26,9 @@ public struct ImportRecipeSheet: View {
         }
         .ignoresSafeArea(.all, edges: .bottom)
         .onAppear {
-            if ProcessInfo.processInfo.arguments.contains("-testImportFilled") {
-                linkText = "http://xhslink.com/a/salmon_rice_6612beef 蒜香柠檬三文鱼配米饭详细做法"
-            } else if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      let clipboardString = UIPasteboard.general.string,
-                      !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let clipboardString = UIPasteboard.general.string,
+               !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 linkText = clipboardString
             }
         }
@@ -206,7 +204,7 @@ public struct ImportRecipeSheet: View {
                 name: "日式和牛烧肉拌饭",
                 englishName: "Wagyu Beef Donburi",
                 categoryId: dataManager.categories.first?.id ?? "rice",
-                imageName: "dish_beef",
+                imageName: "preset_10_cover",
                 subtitle: "油脂丰腴 · 秘制酱汁拌饭绝配",
                 description: "和牛薄切快速炙烤封边，浇上洋葱熬煮的日式咸甜烧肉汁，半熟温泉蛋拌开，口感润滑丰腴。",
                 tag: "抖音同款",
@@ -222,7 +220,7 @@ public struct ImportRecipeSheet: View {
                 name: "黑松露野菌煲仔饭",
                 englishName: "Truffle & Mushroom Claypot",
                 categoryId: dataManager.categories.first?.id ?? "rice",
-                imageName: "rice_claypot",
+                imageName: "preset_01_cover",
                 subtitle: "焦香金黄锅巴 · 野山菌鲜爽",
                 description: "砂锅文火焖煮丝苗米，铺满云南野菌与黑松露特调酱汁，锅边淋入猪油激出酥脆金黄锅巴，香气四溢。",
                 tag: "AI智能解析",

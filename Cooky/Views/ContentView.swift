@@ -16,6 +16,8 @@ public struct ContentView: View {
     
     // Profile sheet state
     @State private var showProfile: Bool = false
+    @State private var showCalendarCoachFinal: Bool = false
+    @State private var isWaitingForCalendarCoachSwipe: Bool = false
     
     // All dishes flattened for calendar lookup
     private var allDishes: [Dish] {
@@ -32,29 +34,8 @@ public struct ContentView: View {
     }
     
     public init() {
-        let all = DishCategory.sampleCategories.flatMap { $0.dishes }
-        _cookingRecords = State(initialValue: CookingRecord.sampleRecords(dishes: all))
-        
-        let args = ProcessInfo.processInfo.arguments
-        if args.contains("-testDetail") || args.contains("-testCardCycle") {
-            _selectedCategory = State(initialValue: DishCategory.sampleCategories[0])
-        } else if args.contains("-testModal") || args.contains("-testStepGallery") {
-            _selectedCategory = State(initialValue: DishCategory.sampleCategories[0])
-            _selectedDish = State(initialValue: DishCategory.sampleCategories[0].dishes[0])
-        } else if args.contains("-testCalendar") {
-            _primaryTab = State(initialValue: 1)
-        } else if args.contains("-testEditCategories") {
-            RecipeDataManager.shared.isEditingCategories = true
-        } else if args.contains("-testEditDishes") {
-            _selectedCategory = State(initialValue: DishCategory.sampleCategories[0])
-            RecipeDataManager.shared.isEditingDishes = true
-        } else if args.contains("-testDeleteToast") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                RecipeDataManager.shared.deleteCategory(id: "rice")
-            }
-        } else if args.contains("-testProfile") {
-            _showProfile = State(initialValue: true)
-        }
+        let all = RecipeDataManager.shared.categories.flatMap { $0.dishes }
+        _cookingRecords = State(initialValue: CookingRecord.loadSaved(dishes: all))
     }
     
     public var body: some View {
@@ -116,6 +97,9 @@ public struct ContentView: View {
                     onLogCooked: { loggedDish in
                         logTodayCooked(dish: loggedDish)
                     },
+                    onDishUpdated: { updatedDish in
+                        selectedDish = updatedDish
+                    },
                     onDismiss: {
                         selectedDish = nil
                     }
@@ -141,18 +125,89 @@ public struct ContentView: View {
                     ))
                     .zIndex(500)
             }
-        }
-        .onAppear {
-            if ProcessInfo.processInfo.arguments.contains("-testProfile") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    showProfile = true
+            
+            // Layer 6: Final Onboarding Confirmation on Calendar Page (用户滑到饮食日历后的最终「知道了」收尾页)
+            if showCalendarCoachFinal {
+                ZStack {
+                    Color.black.opacity(0.46)
+                        .ignoresSafeArea()
+                    
+                    VStack(spacing: 0) {
+                        Spacer()
+                        
+                        VStack(spacing: 20) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 72, height: 72)
+                                Image(systemName: "calendar.badge.checkmark")
+                                    .font(.system(size: 30, weight: .semibold))
+                                    .foregroundColor(.white)
+                            }
+                            
+                            VStack(spacing: 8) {
+                                Text("欢迎来到饮食日历")
+                                    .font(.system(size: 24, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .shadow(color: Color.black.opacity(0.32), radius: 8, y: 2)
+                                
+                                Text("在这里记录每日下厨、规划整月三餐，随时可滑回首页私厨")
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.90))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 34)
+                                    .shadow(color: Color.black.opacity(0.28), radius: 6, y: 1)
+                            }
+                        }
+                        
+                        Spacer()
+                        
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            UserDefaults.standard.set(true, forKey: "cooky_has_seen_first_run_coach_v1")
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                showCalendarCoachFinal = false
+                            }
+                        }) {
+                            Text("知道了")
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 176, height: 50)
+                                .background(Color.black, in: Capsule())
+                                .shadow(color: Color.black.opacity(0.28), radius: 14, y: 6)
+                        }
+                        .buttonStyle(SpringyBadgeButtonStyle())
+                        .padding(.bottom, 50)
+                    }
                 }
+                .transition(.opacity)
+                .zIndex(1300)
             }
-            if ProcessInfo.processInfo.arguments.contains("-testCardCycle") {
-                // Simulate tapping the first card in the 2-column grid (left column, row 0)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    selectedDishFrame = CGRect(x: 20, y: 122, width: 174, height: 222)
-                    selectedDish = DishCategory.sampleCategories[0].dishes[0]
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyCoachEnteredSwipeStage"))) { _ in
+            isWaitingForCalendarCoachSwipe = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyCoachCancelled"))) { _ in
+            isWaitingForCalendarCoachSwipe = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyShowCalendarCoachFinal"))) { _ in
+            guard !showCalendarCoachFinal else { return }
+            isWaitingForCalendarCoachSwipe = false
+            withAnimation(.easeOut(duration: 0.30)) {
+                showCalendarCoachFinal = true
+            }
+        }
+        .onChange(of: primaryTab) { _, newTab in
+            // 兜底监听：若系统 TabView 原生翻页手势直接接管并切到了日历页，同样立即收起首页引导并弹出最终「知道了」提示
+            if newTab == 1 && isWaitingForCalendarCoachSwipe {
+                isWaitingForCalendarCoachSwipe = false
+                NotificationCenter.default.post(name: Notification.Name("CookyCoachDismissHomeOverlay"), object: nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                    if !showCalendarCoachFinal {
+                        withAnimation(.easeOut(duration: 0.28)) {
+                            showCalendarCoachFinal = true
+                        }
+                    }
                 }
             }
         }
@@ -161,10 +216,85 @@ public struct ContentView: View {
                 showProfile = false
             }
         }
+        .onChange(of: cookingRecords) { _, updated in
+            CookingRecord.save(updated)
+        }
         .onOpenURL { url in
             handleDeepLink(url)
         }
+        #if DEBUG
+        .onAppear {
+            runPromoChoreographyIfNeeded()
+        }
+        #endif
     }
+
+    #if DEBUG
+    private func runPromoChoreographyIfNeeded() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-promoMode"), idx + 1 < args.count else { return }
+        let mode = args[idx + 1]
+        UserDefaults.standard.set(true, forKey: "cooky_has_seen_first_run_coach_v1")
+
+        switch mode {
+        case "import":
+            // Home -> open Import Link sheet -> show platforms -> close -> expand 米饭精选
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                NotificationCenter.default.post(
+                    name: Notification.Name("CookyTriggerImport"),
+                    object: nil,
+                    userInfo: ["source": "link"]
+                )
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoDismissImport"), object: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.4) {
+                if let rice = dataManager.categories.first(where: { $0.id == "rice" }) {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+                        selectedCategory = rice
+                    }
+                }
+            }
+
+        case "detail":
+            // Expand 米饭精选 -> open 广式腊味煲仔饭 floating card -> expand fullscreen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if let rice = dataManager.categories.first(where: { $0.id == "rice" }) {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
+                        selectedCategory = rice
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                if let dish = allDishes.first(where: { $0.id == "preset_03" }) ?? allDishes.first {
+                    selectedDishFrame = .zero
+                    selectedDish = dish
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoExpandFullscreen"), object: nil)
+            }
+
+        case "plan":
+            // Slide to Meal Plan Calendar -> open smart MonthMealPlannerSheet -> trigger smart generate!
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+                    primaryTab = 1
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoOpenPlanner"), object: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoGeneratePlan"), object: nil)
+            }
+
+        default:
+            break
+        }
+    }
+    #endif
     
     // MARK: - Widget Deep Link Handling
     private func handleDeepLink(_ url: URL) {

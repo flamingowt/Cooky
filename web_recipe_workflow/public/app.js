@@ -28,6 +28,10 @@ const currentSheetImg = document.getElementById('currentSheetImg');
 const sheetSubtitle = document.getElementById('sheetSubtitle');
 const promptText = document.getElementById('promptText');
 const btnCopyPrompt = document.getElementById('btnCopyPrompt');
+const btnCallDoubao = document.getElementById('btnCallDoubao');
+const btnCallDoubaoAndRender = document.getElementById('btnCallDoubaoAndRender');
+const doubaoSpinner = document.getElementById('doubaoSpinner');
+const doubaoStatusMsg = document.getElementById('doubaoStatusMsg');
 const btnFillDemoJson = document.getElementById('btnFillDemoJson');
 const jsonInput = document.getElementById('jsonInput');
 const btnSynthesize = document.getElementById('btnSynthesize');
@@ -148,9 +152,10 @@ function renderStage2(data) {
         currentSheetImg.src = currentSheets[0];
     }
 
-    // Fill Prompt
-    promptText.textContent = data.prompt || '';
+    // Fill Prompt (editable textarea)
+    promptText.value = data.prompt || '';
     jsonInput.value = '';
+    if (doubaoStatusMsg) doubaoStatusMsg.textContent = '';
 }
 
 // Click on sheet to view enlarged
@@ -160,11 +165,10 @@ currentSheetImg.onclick = () => {
 
 // Copy Prompt
 btnCopyPrompt.onclick = () => {
-    const text = promptText.textContent;
+    const text = promptText.value;
     navigator.clipboard.writeText(text).then(() => {
         showToast('📋 已复制全部 Prompt 到剪贴板！可发给大模型');
     }).catch(() => {
-        // Fallback copy
         const ta = document.createElement('textarea');
         ta.value = text;
         document.body.appendChild(ta);
@@ -174,6 +178,73 @@ btnCopyPrompt.onclick = () => {
         showToast('📋 已复制全部 Prompt 到剪贴板！');
     });
 };
+
+// Call App Doubao API
+async function invokeDoubao(autoRender = false) {
+    if (!currentSessionId) {
+        showToast('请先完成步骤 1 的视频/图文采样');
+        return;
+    }
+    const promptVal = promptText.value.trim();
+    if (!promptVal) {
+        showToast('Prompt 不能为空');
+        return;
+    }
+
+    btnCallDoubao.disabled = true;
+    btnCallDoubaoAndRender.disabled = true;
+    doubaoSpinner.style.display = 'inline-block';
+    doubaoStatusMsg.textContent = '🤖 正在调用豆包模型（doubao-seed-2-1-lite-260915）解析时序图与文案，请稍候...';
+
+    try {
+        const res = await fetch('/api/call-doubao', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                sessionId: currentSessionId,
+                prompt: promptVal
+            })
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+            throw new Error(data.error || '豆包接口调用失败');
+        }
+
+        const formatted = data.parsedJson
+            ? JSON.stringify(data.parsedJson, null, 2)
+            : (data.rawContent || '');
+        jsonInput.value = formatted;
+
+        const sec = (Number(data.elapsedMs || 0) / 1000).toFixed(2);
+        const tokens = data.usage
+            ? ` · Tokens: ${data.usage.prompt_tokens || 0} in / ${data.usage.completion_tokens || 0} out`
+            : '';
+        doubaoStatusMsg.textContent = `✅ 豆包生成完成（耗时 ${sec}s${tokens} · 模型 ${data.model}）`;
+        showToast(`✅ 豆包生成成功（${sec}s）`);
+
+        if (data.parsedJson && data.parsedJson.category === '非食物') {
+            const reason = data.parsedJson.reason || '未包含食物或菜谱信息';
+            doubaoStatusMsg.textContent = `🚫 豆包前置守门拦截【非食物】：${reason}（耗时 ${sec}s）`;
+            showToast('🚫 识别为非食物：' + reason);
+            return;
+        }
+
+        if (autoRender && data.parsedJson) {
+            btnSynthesize.click();
+        }
+    } catch (err) {
+        console.error(err);
+        doubaoStatusMsg.textContent = '❌ 豆包调用失败: ' + err.message;
+        showToast('豆包调用失败: ' + err.message);
+    } finally {
+        btnCallDoubao.disabled = false;
+        btnCallDoubaoAndRender.disabled = false;
+        doubaoSpinner.style.display = 'none';
+    }
+}
+
+btnCallDoubao.onclick = () => invokeDoubao(false);
+btnCallDoubaoAndRender.onclick = () => invokeDoubao(true);
 
 // Fill demo JSON
 btnFillDemoJson.onclick = () => {
@@ -358,17 +429,23 @@ function renderRecipeApp(recipe) {
     steps.forEach((st, idx) => {
         const card = document.createElement('div');
         const imgUrl = st.image_url;
+        const stageLabel = st.stage === 'prep'
+            ? '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;background:#eef6ee;color:#2e7d32;margin-right:4px;">备菜</span>'
+            : (st.stage === 'cook'
+                ? '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:99px;background:#fff1eb;color:#c64322;margin-right:4px;">制作</span>'
+                : '');
 
         if (imgUrl) {
             card.className = 'step-card';
             card.innerHTML = `
-                <div class="step-thumb-wrap" onclick="openLightbox('${imgUrl}', '步骤 ${st.number || idx + 1}: ${st.title || ''}', '${st.text || ''}')">
+                <div class="step-thumb-wrap" onclick="openLightbox('${imgUrl}', '步骤 ${st.number || idx + 1}: ${st.title || ''}', '${(st.text || '').replace(/'/g, "\\'")}')">
                     <img src="${imgUrl}" alt="Step ${st.number}" onerror="this.src='${dishCoverImg.src}'" />
                     <div class="zoom-badge">🔍</div>
                 </div>
                 <div class="step-content">
                     <div class="step-meta-row">
                         <span class="step-num-text">${st.number || String(idx + 1).padStart(2, '0')}</span>
+                        ${stageLabel}
                         <span class="step-title-text">${st.title || ''}</span>
                     </div>
                     <div class="step-desc-text">${st.text || ''}</div>
@@ -381,6 +458,7 @@ function renderRecipeApp(recipe) {
                 <div class="step-content">
                     <div class="step-meta-row">
                         <span class="step-num-text">${st.number || String(idx + 1).padStart(2, '0')}</span>
+                        ${stageLabel}
                         <span class="step-title-text">${st.title || ''}</span>
                         ${st.duration_badge ? `<span class="step-badge-pill">${st.duration_badge}</span>` : ''}
                     </div>

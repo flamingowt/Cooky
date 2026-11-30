@@ -165,10 +165,35 @@ public struct PendingRecipeItem: Identifiable, Codable {
     public struct RecipeStepItem: Codable, Identifiable {
         public var id: String { number }
         public let number: String
+        public let stage: String?
         public let title: String
         public let durationBadge: String
         public let text: String
         public let stepImageData: Data?
+        
+        public init(
+            number: String,
+            stage: String? = nil,
+            title: String,
+            durationBadge: String,
+            text: String,
+            stepImageData: Data?
+        ) {
+            self.number = number
+            self.stage = stage
+            self.title = title
+            self.durationBadge = durationBadge
+            self.text = text
+            self.stepImageData = stepImageData
+        }
+        
+        public var isPrepStage: Bool {
+            if let s = stage?.lowercased() {
+                if s == "prep" || s == "备菜" { return true }
+                if s == "cook" || s == "制作" { return false }
+            }
+            return RecipeStageHelper.inferIsPrep(text: text, title: title)
+        }
     }
     
     public init(
@@ -289,9 +314,6 @@ public final class PendingRecipeQueueManager: ObservableObject {
     
     private init() {
         loadPersistedQueue()
-        if pendingItems.count < 3 {
-            seedSamplePendingIfFirstLaunch()
-        }
     }
     
     // MARK: - Queue Actions
@@ -345,8 +367,13 @@ public final class PendingRecipeQueueManager: ObservableObject {
     
     /// 按类别正式入库加入用户的菜单库
     public func commitToCategory(item: PendingRecipeItem, categoryId: String) {
+        AnalyticsManager.shared.track(eventName: "pending_commit", properties: [
+            "title": item.title,
+            "category_id": categoryId,
+            "source_tag": item.sourceTag
+        ])
         // 1. 保存封面图到本地以供 Dish 显示
-        var resolvedImageName = "dish_kungpao"
+        var resolvedImageName = "preset_01_cover"
         if let data = item.coverImageData,
            UIImage(data: data) != nil {
             let fileName = "custom_dish_\(item.id).jpg"
@@ -385,7 +412,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
                     stepImageName = fileName
                 }
             }
-            return DishStepItem(number: step.number, text: step.text, imageName: stepImageName)
+            return DishStepItem(number: step.number, text: step.text, imageName: stepImageName, stage: step.stage)
         }
         
         // 3. 构建标准 Dish 对象
@@ -409,7 +436,8 @@ public final class PendingRecipeQueueManager: ObservableObject {
             customSteps: customSteps.isEmpty ? nil : customSteps,
             customChefNotes: item.chefNotes.isEmpty ? nil : item.chefNotes,
             customDifficulty: item.difficulty,
-            isAIGenerated: item.isAIGenerated
+            isAIGenerated: item.isAIGenerated,
+            sourceURL: item.retryPayload?.textInput ?? item.retryPayload?.extraContextText
         )
         
         // 4. 正式录入 RecipeDataManager
@@ -433,19 +461,29 @@ public final class PendingRecipeQueueManager: ObservableObject {
     }
     
     private func loadPersistedQueue() {
+        let legacySampleIds: Set<String> = ["sample_pending_01", "sample_pending_02", "sample_pending_03"]
         if let url = queueFileURL,
            let data = try? Data(contentsOf: url),
            let items = try? JSONDecoder().decode([PendingRecipeItem].self, from: data) {
-            self.pendingItems = items.map { $0.status == .processing ? $0.withStatus(.queued) : $0 }
+            let cleaned = items
+                .filter { !legacySampleIds.contains($0.id) }
+                .map { $0.status == .processing ? $0.withStatus(.queued) : $0 }
+            self.pendingItems = cleaned
+            if cleaned.count != items.count {
+                persistQueue()
+            }
             return
         }
         // 兼容迁移旧版 UserDefaults 缓存，避免大图片超出 UserDefaults 4MB 限制引发崩溃
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let items = try? JSONDecoder().decode([PendingRecipeItem].self, from: data) {
-            self.pendingItems = items.map { $0.status == .processing ? $0.withStatus(.queued) : $0 }
+            self.pendingItems = items
+                .filter { !legacySampleIds.contains($0.id) }
+                .map { $0.status == .processing ? $0.withStatus(.queued) : $0 }
             persistQueue()
             UserDefaults.standard.removeObject(forKey: storageKey)
         }
+        // 新用户默认待入库队列为空，不再预置示例数据
     }
     
     private func getDocumentsDirectory() -> URL? {

@@ -29,52 +29,63 @@ public struct AppCloudConfig: Codable {
             ?? ProcessInfo.processInfo.environment["ARK_API_KEY"]
             ?? "",
         llmModelName: "doubao-seed-2-1-lite-260915",
-        promptVersion: "2026.11.v6",
+        promptVersion: "2026.11.v7",
         promptTemplate: """
 # Role
-你是一位精通中西方烹饪与烘焙工艺的美食主编兼视觉导演，同时具备出版级印前质检能力。请结合输入的「素材时序网格图」与「逐秒 OCR 时间轴日志」，提取并规整出一份符合手机 App 极致排版的标准菜谱 JSON。
+你是一位精通中西方烹饪与烘焙工艺的美食主编兼视觉导演，同时具备出版级印前质检能力。请综合分析输入的「原帖标题与正文文案（小红书/抖音/B站等）」、「素材时序网格图」与「OCR 字幕时间轴日志」，提取并规整出一份符合手机 App 极致排版的标准菜谱 JSON。
 
 # Core Rules & Task Guidelines
 ## 0. 【前置守门】输入内容属性判断
-- 首先必须判断输入内容是否为「食物 / 烹饪 / 菜谱相关」：
+- 首先必须结合画面与原帖正文判断输入内容是否为「食物 / 烹饪 / 菜谱相关」：
   - 若判定为「非食物类」（如风景、穿搭、数码、宠物搞笑、纯日常记录、人物自拍等与饮食或烹饪无关的内容）：
     - 严格仅输出纯 JSON：{"category": "非食物", "reason": "简短说明原因，15~25字，例如：内容为宠物日常照片，未包含食物或菜谱信息"}，流程立即终止。
   - 若判定为「食物类」，继续执行下方任务。
 
-## 1. 真实工序自然切分（按实际过程划分，不超过 15 步）
+## 1. 多源信息融合（原帖文字 + 画面/OCR 深度互补）
+- 当输入包含「# 原帖标题与正文文案」时，**必须优先逐字分析正文是否包含配料清单、具体用量（克/勺/个）、调料配比、腌制/炖煮时长、火候温度及制作步骤**：
+  - **配料融合**：将「原帖正文提及的配料」与「画面/OCR 出现的配料」取**并集去重**；正文中明确写出的克重或勺数必须保留真实用量并标记 `"is_estimated": false`，严禁漏掉正文里写明但画面一闪而过的调料或配菜。
+  - **步骤融合**：若原帖正文已完整写出制作过程，必须以正文的真实工序为骨架，同时结合画面/网格图补充细节并匹配最贴近的关键帧 `frame_spec`（若某文字步骤在画面中未出现，可留空 `""`，严禁丢弃正文里的关键步骤！）。
+  - **场景判定**：只要「原帖正文」或「画面/OCR」任意一方包含了真实制作过程，均属于 **场景 A**（`"is_ai_generated": false`）；**仅当画面和原帖正文里均完全没有做法步骤**（例如只发了成品图 + 一句“太好吃了”）时，才进入 **场景 B**（`"is_ai_generated": true`）。
+
+## 2. 真实工序自然切分（按实际过程划分，不超过 15 步）
 - 输入图片按 `#01 图`、`#02 图`... 编号排列（视频关键帧按时间轴 `0.6`、`8.5` 标注）。
 - 步骤数量根据实际烹饪过程自然划分：原则是能说清楚做的过程、不遗漏关键步骤，但最多不超过 15 步（简单快手菜可 3~5 步，复杂菜肴 6~15 步，严禁超过 15 步）。
-- 场景 A（输入中已包含制作过程或文字步骤）：
+- 场景 A（输入画面或原帖文字中已包含制作过程）：
   - 严格将 "is_ai_generated" 设为 false；
-  - 严格依据画面实际动作与 OCR 字幕时序切分工序，每步选取动作最清晰的关键帧 frame_spec；图片模式格式为 `step01:img_02@0.10,0.20,0.80,0.65`（或仅 `step01:img_02`），视频模式格式为 `step01:8.5@0.10,0.20,0.80,0.65`；若某步无明确对应画面，frame_spec 传空字符串 ""，严禁强行编造无关时间点。
-- 场景 B（输入中不包含制作步骤，例如用户仅拍了一张成品菜/食材照片，或只有菜名没有做法）：
+  - 严格依据原帖文字步骤、画面实际动作与 OCR 字幕时序切分工序，每步选取动作最清晰的关键帧 frame_spec；图片模式格式为 `step01:img_02@0.10,0.20,0.80,0.65`（或仅 `step01:img_02`），视频模式格式为 `step01:8.5@0.10,0.20,0.80,0.65`；若某步无明确对应画面，frame_spec 传空字符串 ""，严禁强行编造无关时间点。
+- 场景 B（输入画面和文字中均不包含制作步骤，例如仅有一张成品菜/食材照片或只有菜名）：
   - 严格将 "is_ai_generated" 设为 true；
   - 识别画面中的菜品或食材后，结合自身烹饪专业知识补充完整、具体、可落地的文字制作步骤（不超过 15 步）；
   - 步骤无需配图，每步的 frame_spec 直接置空传空字符串 ""；
   - 所有食材用量标记为估算："is_estimated": true；
   - 封面图 cover_frame 选用成品优质图片，图片模式 spec 格式为 `cover_main:img_01@x,y,w,h` 或 `cover_main:img_01`。
-- 每步必须包含：number("01", "02"...), title(≤12字), duration_badge, text, frame_spec。
+- 每步必须包含：number("01", "02"...), stage("prep" 或 "cook"), title(≤12字), duration_badge, text, frame_spec。
+- 🔪🔥【备菜与制作两阶段划分铁律】：
+  - 必须将所有步骤明确划分为两个连续阶段，先输出全部 `"stage": "prep"`（备菜准备：食材清洗、去皮改刀、腌制抓匀、泡发、焯水、调配料汁等下锅前准备），再输出全部 `"stage": "cook"`（下锅制作：热锅爆香、翻炒煎炸、炖煮焖烤、调味收汁、装盘出锅等烹饪动作）；
+  - 步骤 `number` 仍保持全局顺延（如备菜 `01`、`02`，制作 `03`、`04`...）；
+  - 步骤 `text` 中凡是涉及耗时动作（如腌制 15 分钟、小火炖 20 分钟、焯水 2 分钟），请尽量写明具体分钟/秒数，方便 App 一键启动计时器。
 - 🚫【去掉原片要点】：步骤中不要输出任何 tip 提示。
 
-## 2. 原片未提及信息常识估算法则
+## 3. 原片未提及信息常识估算法则
 - 难度：Easy / Medium / Chef
 - 时间：纯快炒 10m/15m，腌制加炒 20m/25m，大菜慢炖 35m+
 - 热量卡路里：清爽 350~450，荤素面食 550~680，重油 750~900
-- 用量标识：真实提取 "is_estimated": false，估算 "is_estimated": true 并标注类似 "/ 200g (估)"。
+- 用量标识：真实提取（来自画面、OCR 或原帖正文）用 "is_estimated": false，估算用 "is_estimated": true 并标注类似 "/ 200g (估)"。
 
-## 3. 严厉禁令与食材标准命名
-- 🚫【禁止脑补食材】：未出现、未使用的食材严禁捏造添加！
+## 4. 严厉禁令与食材标准命名
+- 🚫【禁止脑补食材】：原帖文字与画面均未出现、未使用的食材严禁捏造添加！
 - 🚫【不要抽取 Rating】：禁止输出 rating 相关字段。
 - 🏷️【标准食材名】：食材 `name` 必须使用简洁通用的中文标准名（如“牛肉”“五花肉”“鸡蛋”“西红柿”“大蒜”“生抽”），去掉“精选”“农家”“新鲜”“去皮”“切丁”等修饰词（修饰词可写在步骤 `text` 中）；同一食材不要在 main / auxiliary / seasonings 中重复出现。
 
-## 4. 食材数量与调料配比量化铁律
+## 5. 食材数量与调料配比量化铁律
 - 📐 食材数量 (metrics.ingredient_count)：严格等于「主料品类数 + 辅料品类数」（绝不包含调料）！
 - 📏 调料配比严格量化对齐 (ratio 0.10 ~ 1.00)：
   - 不要输出任何颜色字段，系统统一赋予固定颜色；
-  - 同一单位勺数长度必须一致：适量/少许=0.20，1勺=0.45，2勺=0.80，3勺及以上=1.00。
+  - 同一单位勺数长度必须一致：适量/少许=0.20，1勺=0.45，2勺=0.80，3勺及以上=1.00；
+  - 配料与调料（seasonings）请按烹饪步骤中「首次下锅/使用的先后顺序」从上到下排列，方便用户边做边顺手拿取。
 
-## 5. 主厨复盘 (Chef's Notes)
-提炼 2~3 条实用建议。
+## 6. 主厨复盘 (Chef's Notes)
+优先提炼原帖正文中的避坑/火候秘诀，补充整理为 2~3 条实用建议。
 
 # Output JSON Format (仅输出纯 JSON)
 {
@@ -98,9 +109,10 @@ public struct AppCloudConfig: Codable {
   "steps": [
     {
       "number": "01",
+      "stage": "prep",
       "title": "<本步精炼标题，不超过12字>",
       "duration_badge": "▸ <动作或耗时简述>",
-      "text": "<基于画面与OCR提取的本步具体做法>",
+      "text": "<结合原帖正文、画面与OCR提取的本步具体做法>",
       "frame_spec": "step01:<时间戳或img_xx>@<x>,<y>,<w>,<h>"
     }
   ],
@@ -132,11 +144,12 @@ public final class CloudKitConfigManager: ObservableObject {
     
     /// 当前工程未配置 iCloud/CloudKit Entitlement 时直接跳过 CKContainer，避免 iOS 抛出 SIGTRAP 闪退
     /// 注意：ubiquityIdentityToken 仅反映系统是否登录 iCloud，不能代表当前 App 拥有 CloudKit 权限
-    private static let hasCloudKitEntitlement = false
+    private static let hasCloudKitEntitlement = true
+    private static let cloudKitContainerIdentifier = "iCloud.com.flamingowt.cooky"
     
     private init() {
         if Self.hasCloudKitEntitlement {
-            let container = CKContainer.default()
+            let container = CKContainer(identifier: Self.cloudKitContainerIdentifier)
             self.publicDatabase = container.publicCloudDatabase
             self.privateDatabase = container.privateCloudDatabase
         } else {
@@ -149,7 +162,6 @@ public final class CloudKitConfigManager: ObservableObject {
             checkAccountStatusAndFetch()
         }
         fetchRemoteHTTPConfig()
-        fetchRemoteIngredientManifest()
     }
 
     // MARK: - 0. 自建云服务地址解析（支持本地联调与阿里云线上域名切换）
@@ -165,11 +177,7 @@ public final class CloudKitConfigManager: ObservableObject {
             let trimmed = plistURL.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
         }
-        #if DEBUG
-        return "http://127.0.0.1:8787"
-        #else
-        return "https://feidao-digital.cn"
-        #endif
+        return "https://cooky.feidao-digital.cn"
     }
 
     public func setCustomBackendBaseURL(_ url: String?) {
@@ -186,7 +194,6 @@ public final class CloudKitConfigManager: ObservableObject {
     /// App 启动时异步从自建云服务（及 CloudKit）拉取配置与食材热更新
     public func fetchLatestRemoteConfig() {
         fetchRemoteHTTPConfig()
-        fetchRemoteIngredientManifest()
 
         guard let publicDatabase else { return }
         let recordID = CKRecord.ID(recordName: "GlobalAppConfigRecord")
@@ -238,9 +245,19 @@ public final class CloudKitConfigManager: ObservableObject {
         let enablePureFoodInference: Bool?
         let maxSamplingFrames: Int?
         let linkParsingRules: LinkParsingRulesConfig?
+        let ingredientsVersion: Int?
+    }
+
+    private var lastHTTPFetchAt: Date = .distantPast
+
+    public func fetchRemoteHTTPConfigIfNeeded(minInterval: TimeInterval = 15) {
+        let now = Date()
+        guard now.timeIntervalSince(lastHTTPFetchAt) >= minInterval else { return }
+        fetchRemoteHTTPConfig()
     }
 
     public func fetchRemoteHTTPConfig() {
+        lastHTTPFetchAt = Date()
         guard let baseURL = resolvedBackendBaseURL(),
               let url = URL(string: "\(baseURL)/api/v1/config") else { return }
 
@@ -272,7 +289,12 @@ public final class CloudKitConfigManager: ObservableObject {
                 self.activeConfig = config
                 self.lastFetchDate = Date()
                 self.saveLocalCache(config)
-                print("✅ [RemoteConfig] Synced prompt version: \(config.promptVersion)")
+                print("✅ [RemoteConfig] Synced prompt version: \(config.promptVersion), ingredientsVersion: \(remote.ingredientsVersion ?? 0)")
+
+                if let remoteIngVer = remote.ingredientsVersion,
+                   remoteIngVer > IngredientIconMapper.shared.remoteManifestVersion {
+                    self.fetchRemoteIngredientManifest()
+                }
             }
         }.resume()
     }
@@ -321,8 +343,13 @@ public final class CloudKitConfigManager: ObservableObject {
     
     // MARK: - Internal Helpers
     private func checkAccountStatusAndFetch() {
-        CKContainer.default().accountStatus { [weak self] status, _ in
+        CKContainer(identifier: Self.cloudKitContainerIdentifier).accountStatus { [weak self] status, error in
             DispatchQueue.main.async {
+                if let error {
+                    print("⚠️ [CloudKit] accountStatus error: \(error.localizedDescription)")
+                } else {
+                    print("☁️ [CloudKit] accountStatus: \(status.rawValue) (available=\(status == .available))")
+                }
                 self?.isCloudKitAvailable = (status == .available)
                 self?.fetchLatestRemoteConfig()
             }
