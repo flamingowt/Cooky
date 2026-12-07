@@ -99,6 +99,11 @@ public struct CategoryDetailView: View {
     @State private var hasMeasuredGridOrigin: Bool = false
     @State private var isHorizontalSwipingBack: Bool = false
     @State private var suppressCardTapUntil: Date = .distantPast
+    
+    // Drag-to-other-folder state (编辑态底部「移至其他文件夹」拖放区)
+    @State private var moveFolderZoneFrame: CGRect = .zero
+    @State private var isHoveringMoveFolderZone: Bool = false
+    @State private var dishPendingMove: Dish? = nil
 
     private var effectiveGridOriginGlobal: CGPoint {
         if hasMeasuredGridOrigin {
@@ -253,6 +258,30 @@ public struct CategoryDetailView: View {
                             }
                             .frame(height: 0)
                             
+                            if currentCategory.dishes.isEmpty && isExpanded {
+                                VStack(spacing: 14) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color(red: 0.95, green: 0.65, blue: 0.35).opacity(0.14))
+                                            .frame(width: 68, height: 68)
+                                        CategoryIconView(iconName: currentCategory.iconName, size: 32)
+                                    }
+                                    
+                                    Text("「\(currentCategory.name)」还是空的")
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundColor(.primary)
+                                    
+                                    Text("去待入库把喜欢的菜谱存入这里，\n也可以在其他分类长按编辑后拖入本文件夹")
+                                        .font(.system(size: 13.5))
+                                        .foregroundColor(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .lineSpacing(4)
+                                }
+                                .padding(.horizontal, 36)
+                                .padding(.top, 110)
+                                .frame(maxWidth: .infinity)
+                            }
+                            
                             TwoColumnGridLayout(spacing: spacing, itemHeight: itemHeight) {
                             ForEach(Array(currentCategory.dishes.enumerated()), id: \.element.id) { index, dish in
                                 let isCurrentlyFlippedOpen = (selectedDishId == dish.id)
@@ -295,6 +324,7 @@ public struct CategoryDetailView: View {
                                 .id("dish_\(index)")
                                 .offset(visualOffset)
                                 .zIndex(isBeingDragged ? 999 : (index < 3 ? Double((index + 1) * 10) : Double(currentCategory.dishes.count - index)))
+                                .transition(.asymmetric(insertion: .opacity, removal: .scale(scale: 0.86).combined(with: .opacity)))
                                 .overlay {
                                     ReorderableCardGestureView(
                                         isEnabled: dataManager.isEditing && isExpanded,
@@ -338,7 +368,7 @@ public struct CategoryDetailView: View {
                         )
                         .padding(.horizontal, 20)
                         .padding(.top, 4)
-                        .padding(.bottom, 80)
+                        .padding(.bottom, dataManager.isEditing ? 140 : 80)
                         }
                         .animation(nil, value: currentCategory.id)
                         .background(
@@ -404,10 +434,11 @@ public struct CategoryDetailView: View {
             )
             
             // Dedicated Left Edge Interactive Swipe-Back Strip (Screen Left Edge -> Swipe Right to Return)
+            // 注意：必须把 .contentShape(Rectangle()) 和 .gesture 放在 .padding(.top, 90) 之前，
+            // 否则热区会包含顶部 90pt 留白并完全盖住左上角返回按钮！
             if isExpanded && !dataManager.isEditing && selectedDishId == nil {
                 Color.clear
                     .frame(width: 44)
-                    .padding(.top, 90) // 确保避开左上角返回按钮热区
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 12, coordinateSpace: .global)
@@ -427,6 +458,72 @@ public struct CategoryDetailView: View {
                                 }
                             }
                     )
+                    .padding(.top, 90)
+            }
+            
+            // Edit-mode Bottom Drop Dock: 拖入此处移至其他文件夹
+            if dataManager.isEditing && isExpanded {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Image(systemName: isHoveringMoveFolderZone ? "folder.fill.badge.plus" : "folder.badge.plus")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(isHoveringMoveFolderZone ? .white : Color(red: 0.85, green: 0.48, blue: 0.16))
+                        
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(isHoveringMoveFolderZone ? "松手选择目标文件夹" : "移至其他文件夹")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(isHoveringMoveFolderZone ? .white : .primary)
+                            if !isHoveringMoveFolderZone {
+                                Text("长按菜谱拖到此处，即可移动到其他分类")
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: 320)
+                    .background(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(isHoveringMoveFolderZone
+                                  ? Color(red: 0.92, green: 0.56, blue: 0.22)
+                                  : Color(uiColor: .systemBackground).opacity(0.96))
+                            .shadow(
+                                color: isHoveringMoveFolderZone
+                                    ? Color(red: 0.92, green: 0.56, blue: 0.22).opacity(0.38)
+                                    : Color.black.opacity(0.14),
+                                radius: isHoveringMoveFolderZone ? 18 : 14,
+                                y: 6
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(
+                                isHoveringMoveFolderZone
+                                    ? Color.white.opacity(0.55)
+                                    : Color(red: 0.90, green: 0.55, blue: 0.22).opacity(0.45),
+                                style: StrokeStyle(lineWidth: 1.5, dash: isHoveringMoveFolderZone ? [] : [6, 4])
+                            )
+                    )
+                    .scaleEffect(isHoveringMoveFolderZone ? 1.06 : 1.0)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: isHoveringMoveFolderZone)
+                    .background(
+                        GeometryReader { dockGeo in
+                            let frame = dockGeo.frame(in: .global)
+                            Color.clear
+                                .onAppear { moveFolderZoneFrame = frame }
+                                .onChange(of: frame) { _, newFrame in
+                                    moveFolderZoneFrame = newFrame
+                                }
+                        }
+                    )
+                    .padding(.bottom, 22)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(500)
             }
             
             // Floating Dragged Card Overlay (Follows Finger 1 Globally in exact screen coordinates; unaffected by Finger 2 scrolling)
@@ -449,7 +546,8 @@ public struct CategoryDetailView: View {
                         onLongPress: {}
                     )
                     .frame(width: colWidth, height: itemHeight)
-                    .scaleEffect(isDropping ? 1.0 : 1.06)
+                    .scaleEffect(isHoveringMoveFolderZone ? 0.72 : (isDropping ? 1.0 : 1.06))
+                    .animation(.spring(response: 0.24, dampingFraction: 0.8), value: isHoveringMoveFolderZone)
                     .shadow(
                         color: Color.black.opacity(isDropping ? 0.08 : 0.28),
                         radius: isDropping ? 6 : 22,
@@ -463,6 +561,20 @@ public struct CategoryDetailView: View {
                 .allowsHitTesting(false)
             }
         }
+        .sheet(item: $dishPendingMove) { dishToMove in
+            MoveDishToFolderSheet(
+                dish: dishToMove,
+                currentCategoryId: currentCategory.id,
+                onSelectFolder: { targetCategoryId in
+                    dataManager.moveDishToCategory(
+                        dishId: dishToMove.id,
+                        fromCategoryId: currentCategory.id,
+                        toCategoryId: targetCategoryId
+                    )
+                    dishPendingMove = nil
+                }
+            )
+        }
     }
     
     // MARK: - Grid Dish Card Builder
@@ -471,7 +583,7 @@ public struct CategoryDetailView: View {
         DishCardView(
             dish: dish,
             isCompact: false,
-            isEditing: dataManager.isEditing,
+            isEditing: dataManager.isEditing && isExpanded,
             isDragging: isBeingDragged,
             index: index,
             onCardTapWithFrame: { frame in
@@ -583,12 +695,38 @@ public struct CategoryDetailView: View {
     private func handleDragChanged(dish: Dish, touchLocation: CGPoint, translation: CGSize) {
         guard draggedDishId == dish.id, !isDropping else { return }
         dragTouchScreenPosition = touchLocation
-        updateHoverSlot()
+        
+        let hitZone = moveFolderZoneFrame.height > 10
+            && moveFolderZoneFrame.insetBy(dx: -18, dy: -26).contains(touchLocation)
+        if hitZone != isHoveringMoveFolderZone {
+            isHoveringMoveFolderZone = hitZone
+            if hitZone {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+        }
+        if !hitZone {
+            updateHoverSlot()
+        }
     }
     
     private func handleDragEnded(dish: Dish) {
         guard draggedDishId == dish.id, !isDropping else { return }
         displayLinkDriver.stop()
+        
+        if isHoveringMoveFolderZone {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                isHoveringMoveFolderZone = false
+                draggedDishId = nil
+                isDropping = false
+                dragStartIndex = 0
+                hoverIndex = 0
+            }
+            dishPendingMove = dish
+            return
+        }
         
         let from = dragStartIndex
         let to = hoverIndex
@@ -619,6 +757,7 @@ public struct CategoryDetailView: View {
     private func handleDragCancelled(dish: Dish) {
         guard draggedDishId == dish.id, !isDropping else { return }
         displayLinkDriver.stop()
+        isHoveringMoveFolderZone = false
         let targetCenter = slotCenter(for: dragStartIndex)
         
         withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
@@ -642,6 +781,7 @@ public struct CategoryDetailView: View {
     // MARK: - 120Hz Loop Handler
     private func onDisplayLinkTick() {
         guard draggedDishId != nil, !isDropping else { return }
+        if isHoveringMoveFolderZone { return }
         checkAndPerformAutoScroll()
         updateHoverSlot()
     }
@@ -801,6 +941,128 @@ struct CardExpansionModifier: ViewModifier {
             content
                 .opacity(isExpanded ? 1.0 : 0.0)
         }
+    }
+}
+
+// MARK: - Move Dish To Other Folder Sheet
+private struct MoveDishToFolderSheet: View {
+    let dish: Dish
+    let currentCategoryId: String
+    let onSelectFolder: (String) -> Void
+    
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var dataManager = RecipeDataManager.shared
+    @State private var showAddCategorySheet: Bool = false
+    
+    private var targetCategories: [DishCategory] {
+        dataManager.categories.filter { $0.id != currentCategoryId }
+    }
+    
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Text("选择要将「\(dish.name)」移入的目标文件夹")
+                    .font(.system(size: 14))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 10)
+                
+                List {
+                    if !targetCategories.isEmpty {
+                        Section {
+                            ForEach(targetCategories) { cat in
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    onSelectFolder(cat.id)
+                                    dismiss()
+                                }) {
+                                    HStack(spacing: 14) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .fill(Color(red: 0.95, green: 0.65, blue: 0.35).opacity(0.14))
+                                                .frame(width: 36, height: 36)
+                                            CategoryIconView(iconName: cat.iconName, size: 19)
+                                        }
+                                        
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(cat.name)
+                                                .font(.system(size: 16, weight: .bold))
+                                                .foregroundColor(.primary)
+                                            Text("\(cat.count) 道菜品")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.secondary)
+                                        }
+                                        
+                                        Spacer()
+                                        
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(Color(uiColor: .tertiaryLabel))
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                        }
+                    }
+                    
+                    Section {
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showAddCategorySheet = true
+                        }) {
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                                        .frame(width: 36, height: 36)
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(.primary)
+                                }
+                                
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("新建分类")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(.primary)
+                                    Text("创建新文件夹并直接移入该菜谱")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.secondary)
+                                }
+                                
+                                Spacer()
+                                
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+            }
+            .navigationTitle("移至其他文件夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("取消") {
+                        dismiss()
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddCategorySheet) {
+                AddCategorySheet(
+                    dataManager: dataManager,
+                    onCreated: { newCategory in
+                        onSelectFolder(newCategory.id)
+                        dismiss()
+                    },
+                    onDismiss: {
+                        showAddCategorySheet = false
+                    }
+                )
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

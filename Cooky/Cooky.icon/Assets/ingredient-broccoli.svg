@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="stemGrad" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#8EE07E"/>
+      <stop offset="100%" stop-color="#58B852"/>
+    </linearGradient>
+    <radialGradient id="floretMain" cx="38%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#57DE72"/>
+      <stop offset="55%" stop-color="#29A84B"/>
+      <stop offset="100%" stop-color="#197A34"/>
+    </radialGradient>
+    <radialGradient id="floretMid" cx="40%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#45C860"/>
+      <stop offset="60%" stop-color="#229440"/>
+      <stop offset="100%" stop-color="#156B2C"/>
+    </radialGradient>
+    <radialGradient id="floretDeep" cx="42%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#35B350"/>
+      <stop offset="65%" stop-color="#1C8237"/>
+      <stop offset="100%" stop-color="#125C25"/>
+    </radialGradient>
+  </defs>
+
+  <g transform="translate(332, 300) rotate(-14)">
+    <!-- Stem -->
+    <path d="M -22 36 L 22 36 L 16 102 C 15 113 8 119 0 119 C -8 119 -15 113 -16 102 Z"
+          fill="url(#stemGrad)"/>
+    <!-- Right back floret -->
+    <circle cx="54" cy="-22" r="50" fill="url(#floretDeep)"/>
+    <!-- Left back floret -->
+    <circle cx="-54" cy="-12" r="52" fill="url(#floretMid)"/>
+    <!-- Top crown floret -->
+    <circle cx="-4" cy="-58" r="60" fill="url(#floretMain)"/>
+    <!-- Center-left foreground floret -->
+    <circle cx="-24" cy="14" r="46" fill="url(#floretMid)"/>
+    <!-- Center-right foreground floret -->
+    <circle cx="28" cy="16" r="48" fill="url(#floretDeep)"/>
+    <!-- Subtle glossy catchlight on top floret -->
+    <path d="M -38 -78 C -26 -96 -2 -102 18 -96"
+          fill="none" stroke="#B8F7C4" stroke-width="11" stroke-linecap="round" opacity="0.68"/>
+  </g>
+</svg>

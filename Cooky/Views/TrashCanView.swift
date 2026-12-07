@@ -42,9 +42,7 @@ public struct TrashCanView: View {
                                                 .fill(Color(uiColor: .secondarySystemBackground))
                                                 .frame(width: 44, height: 44)
                                             
-                                            Image(systemName: item.category.iconName)
-                                                .font(.system(size: 18))
-                                                .foregroundColor(Color(red: 0.95, green: 0.65, blue: 0.35))
+                                            CategoryIconView(iconName: item.category.iconName, size: 22)
                                         }
                                         
                                         VStack(alignment: .leading, spacing: 2) {

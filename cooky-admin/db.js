@@ -395,6 +395,55 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_user_feedbacks_status ON user_feedbacks(status, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_user_feedbacks_app ON user_feedbacks(app_id, created_at DESC);
+
+  -- 18. 推送通知效果与转化归因表（权限同意率 / 排程 / 打开率 CTR / 2小时内下厨转化率）
+  CREATE TABLE IF NOT EXISTS analytics_push_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_id TEXT NOT NULL DEFAULT 'cooky',
+    device_id TEXT NOT NULL DEFAULT '',
+    event_type TEXT NOT NULL,
+    push_type TEXT NOT NULL DEFAULT '',
+    trigger_source TEXT NOT NULL DEFAULT '',
+    granted INTEGER NOT NULL DEFAULT 0,
+    dish_id TEXT NOT NULL DEFAULT '',
+    dish_name TEXT NOT NULL DEFAULT '',
+    scheduled_hour INTEGER NOT NULL DEFAULT -1,
+    delay_minutes INTEGER NOT NULL DEFAULT 0,
+    conversion_action TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_push_events_app_type ON analytics_push_events(app_id, event_type, created_at DESC);
+
+  -- 19. 大模型账号与 API Key 管理表（ECS 代理主备调度、额度与连通性监控）
+  CREATE TABLE IF NOT EXISTS llm_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'volcengine',
+    endpoint TEXT NOT NULL,
+    model_name TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 0,
+    is_enabled INTEGER NOT NULL DEFAULT 1,
+    priority INTEGER NOT NULL DEFAULT 100,
+    daily_limit INTEGER NOT NULL DEFAULT 0,
+    today_date TEXT NOT NULL DEFAULT '',
+    today_requests INTEGER NOT NULL DEFAULT 0,
+    today_free_requests INTEGER NOT NULL DEFAULT 0,
+    today_paid_requests INTEGER NOT NULL DEFAULT 0,
+    total_requests INTEGER NOT NULL DEFAULT 0,
+    total_free_requests INTEGER NOT NULL DEFAULT 0,
+    total_paid_requests INTEGER NOT NULL DEFAULT 0,
+    total_errors INTEGER NOT NULL DEFAULT 0,
+    last_status TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    last_used_at TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_llm_accounts_active ON llm_accounts(is_active DESC, is_enabled DESC, priority ASC);
+  CREATE INDEX IF NOT EXISTS idx_push_events_device ON analytics_push_events(device_id, created_at DESC);
 `);
 
 function hashPassword(password) {
@@ -432,6 +481,15 @@ if (!adminUserCols.includes("phone")) {
 const feedbackCols = db.prepare("PRAGMA table_info(user_feedbacks)").all().map((c) => c.name);
 if (feedbackCols.length > 0 && !feedbackCols.includes("images_json")) {
   db.exec("ALTER TABLE user_feedbacks ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'");
+}
+
+// Safe migrations for CloudKit Public DB ingredient sync tracking
+const ingCkCols = db.prepare("PRAGMA table_info(ingredients)").all().map((c) => c.name);
+if (ingCkCols.length > 0 && !ingCkCols.includes("cloudkit_synced_version")) {
+  db.exec("ALTER TABLE ingredients ADD COLUMN cloudkit_synced_version INTEGER NOT NULL DEFAULT 0");
+}
+if (ingCkCols.length > 0 && !ingCkCols.includes("cloudkit_record_name")) {
+  db.exec("ALTER TABLE ingredients ADD COLUMN cloudkit_record_name TEXT NOT NULL DEFAULT ''");
 }
 
 // Seed default super_admin if admin_users is empty
@@ -557,6 +615,174 @@ const missCols = db.prepare("PRAGMA table_info(missing_ingredients)").all().map(
 if (!missCols.includes("unique_device_count")) {
   db.exec("ALTER TABLE missing_ingredients ADD COLUMN unique_device_count INTEGER NOT NULL DEFAULT 1");
 }
+
+// 11a. llm_accounts 免费 / 付费请求统计字段升级
+const llmAccountCols = db.prepare("PRAGMA table_info(llm_accounts)").all().map((c) => c.name);
+if (!llmAccountCols.includes("today_free_requests")) {
+  db.exec("ALTER TABLE llm_accounts ADD COLUMN today_free_requests INTEGER NOT NULL DEFAULT 0");
+}
+if (!llmAccountCols.includes("today_paid_requests")) {
+  db.exec("ALTER TABLE llm_accounts ADD COLUMN today_paid_requests INTEGER NOT NULL DEFAULT 0");
+}
+if (!llmAccountCols.includes("total_free_requests")) {
+  db.exec("ALTER TABLE llm_accounts ADD COLUMN total_free_requests INTEGER NOT NULL DEFAULT 0");
+}
+if (!llmAccountCols.includes("total_paid_requests")) {
+  db.exec("ALTER TABLE llm_accounts ADD COLUMN total_paid_requests INTEGER NOT NULL DEFAULT 0");
+}
+
+// 11b. llm_parse_logs 字段升级：input_type / input / link_source / content_id / task_id
+const llmLogCols = db.prepare("PRAGMA table_info(llm_parse_logs)").all().map((c) => c.name);
+if (!llmLogCols.includes("task_id")) {
+  db.exec("ALTER TABLE llm_parse_logs ADD COLUMN task_id TEXT NOT NULL DEFAULT ''");
+}
+if (!llmLogCols.includes("input_type")) {
+  db.exec("ALTER TABLE llm_parse_logs ADD COLUMN input_type TEXT NOT NULL DEFAULT ''");
+}
+if (!llmLogCols.includes("input")) {
+  db.exec("ALTER TABLE llm_parse_logs ADD COLUMN input TEXT NOT NULL DEFAULT ''");
+}
+if (!llmLogCols.includes("link_source")) {
+  db.exec("ALTER TABLE llm_parse_logs ADD COLUMN link_source TEXT NOT NULL DEFAULT ''");
+}
+if (!llmLogCols.includes("content_id")) {
+  db.exec("ALTER TABLE llm_parse_logs ADD COLUMN content_id TEXT NOT NULL DEFAULT ''");
+}
+const DEFAULT_STAGE1_PROMPT_TEMPLATE = `你是美食图文【前置守门 + 版面分析】引擎。输入的是一张已按顺序拼合的预览总图，里面用深色边框和黄色角标依次标出了原图 #01 ~ #{{IMAGE_COUNT}}。请严格按以下两步完成判断并输出纯 JSON。{{CONTEXT_SNIPPET}}
+
+# 第一步：【前置守门】输入内容属性判断（最高优先级）
+- 先综合审视全部图片与参考文案，判断整体内容是否属于「食品 / 饮品 / 烘焙菜谱或其制作流程」：
+  - 若整体属于**非食品类**（如纯风景、宠物、美妆穿搭、数码产品、纯自拍、表情包、非饮食教程）或**完全不包含食品/烹饪制作内容**，立即输出：
+    {"is_food_recipe": false, "non_food_reason": "<20字以内简短中文原因>", "has_step_collage": false, "has_irrelevant_images": false, "recommended_cover_index": null, "images": []}
+    流程将直接终止，不再进入后续解析！
+  - 若属于食品/饮品/烘焙类菜谱或制作流程，设 "is_food_recipe": true, "non_food_reason": null，继续执行第二步。
+
+# 第二步：逐格版面角色与切分信号判断
+## 分类角色 (role，5选1):
+- "cover": 成品装盘展示图/封面图（**封面图绝对不切割**）
+- "ingredients": 食材/配料清单图（展示生食材、调料汇总或纯文字配方卡）
+- "step": 单张制作步骤图、多种食品合集展示/合集教学图、或不对称/混排图文卡（如左大成品+右小步骤、左2右3、上大下小等，保持原图完整不切割）
+- "step_collage": **仅限单道菜品、且内部为规则等分网格**的多图拼接步骤图（根据该格实际情况自行判断行列数：如 1×2、2×1、1×3、3×1、2×2、2×3、3×2、3×3、1×4、4×1 等，切勿固定假设为 6 宫格；要求每格大小基本一致、接缝笔直）
+- "irrelevant": 无关图（博主自拍、人物生活照、点赞关注收藏引导图、广告、二维码、纯聊天/评论截图、与做菜完全无关的照片）
+
+## 切割判断铁律（按优先级依次校验）:
+1. 必须按 #01 ~ #{{IMAGE_COUNT}} 顺序为每一张原图输出一条记录（index 从 1 到 {{IMAGE_COUNT}}）。注意：外层预览总图的拼合边框不是原图拼图，只判断每张原图 #XX 内部是否需要切分！
+2. **多种食品合集教学不切割**：若单张原图内展示或教学的是**多种不同菜品/饮品合集**（例如「9款夏日冰咖啡合集」「6道减脂餐合集」），设 is_multi_dish_collection: true 且 **split_signal: false**（不切割）。
+3. **封面图不切割**：凡是判定为 role == "cover" 的封面图（即使封面本身是成品拼图），**一律设 split_signal: false**（不切割）。
+4. **不对称/混排拼图不切割**：凡是左右/上下不对称拼图（如左2右3、左1右2、成品大图拼步骤小图、杂志风混排、无清晰齐整网格线），**一律设 split_signal: false**（不切割）。
+5. **仅在同时满足以下全部条件时才设 split_signal: true**：
+   - is_multi_dish_collection == false（属于同一道菜的制作流程）
+   - role == "step_collage"（非封面图）
+   - is_collage == true 且属于规则等分网格（每格大小一致、可精确按 rows × cols 切分）
+   - 此时必须如实输出 grid: {"rows": 行数, "cols": 列数} 与按阅读顺序（从左到右、从上到下）排列的 panels 归一化坐标（相对于该原图左上角 0.0 ~ 1.0）。
+6. keep: role == "irrelevant" 设为 false，其余一律设为 true。
+7. 顶层信号：has_step_collage（任意一张 split_signal == true）、has_irrelevant_images（任意一张 keep == false）、recommended_cover_index（最适合做封面的 1-based 编号，无则 null）。
+
+# Output JSON Format:
+{
+  "is_food_recipe": true,
+  "non_food_reason": null,
+  "has_step_collage": true,
+  "has_irrelevant_images": false,
+  "recommended_cover_index": 1,
+  "images": [
+    {
+      "index": 1,
+      "role": "cover",
+      "keep": true,
+      "is_collage": false,
+      "is_multi_dish_collection": false,
+      "split_signal": false,
+      "grid": null,
+      "panels": [],
+      "reason": "成品装盘封面，不切割"
+    },
+    {
+      "index": 2,
+      "role": "step_collage",
+      "keep": true,
+      "is_collage": true,
+      "is_multi_dish_collection": false,
+      "split_signal": true,
+      "grid": { "rows": 2, "cols": 2 },
+      "panels": [
+        { "order": 1, "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5, "is_step": true },
+        { "order": 2, "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5, "is_step": true }
+      ],
+      "reason": "单道菜4宫格规则步骤拼图"
+    }
+  ]
+}`;
+const appConfigCols = db.prepare("PRAGMA table_info(app_configs)").all().map((c) => c.name);
+if (!appConfigCols.includes("stage1_prompt_template")) {
+  db.exec("ALTER TABLE app_configs ADD COLUMN stage1_prompt_template TEXT NOT NULL DEFAULT ''");
+}
+db.prepare("UPDATE app_configs SET stage1_prompt_template = ? WHERE TRIM(COALESCE(stage1_prompt_template, '')) = ''").run(DEFAULT_STAGE1_PROMPT_TEMPLATE);
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_llm_logs_task_id ON llm_parse_logs(task_id);
+  CREATE INDEX IF NOT EXISTS idx_llm_logs_input_type ON llm_parse_logs(input_type);
+  CREATE INDEX IF NOT EXISTS idx_llm_logs_link_source ON llm_parse_logs(link_source);
+  CREATE INDEX IF NOT EXISTS idx_llm_logs_status ON llm_parse_logs(status);
+`);
+
+// 回填历史 llm_parse_logs 行（兼容旧 kind/url_key/status）
+(function backfillLlmParseLogs() {
+  try {
+    const rows = db
+      .prepare(`
+        SELECT id, kind, url_key, status, input_type, link_source, content_id, input
+        FROM llm_parse_logs
+        WHERE input_type = '' OR status IN ('completed', 'nonFood') OR (url_key != '' AND link_source = '')
+      `)
+      .all();
+    if (!rows.length) return;
+    const upd = db.prepare(`
+      UPDATE llm_parse_logs
+      SET input_type = ?, link_source = ?, content_id = ?, input = ?, status = ?
+      WHERE id = ?
+    `);
+    const mapSource = (raw) => {
+      const s = String(raw || "").toLowerCase().trim();
+      if (s === "xhs" || s === "xiaohongshu") return "xhs";
+      if (s === "dy" || s === "douyin") return "dy";
+      if (s === "bili" || s === "bilibili") return "bili";
+      if (s === "xcf" || s === "xiachufang") return "xcf";
+      if (s === "web") return "web";
+      return s;
+    };
+    const tx = db.transaction(() => {
+      for (const r of rows) {
+        const k = String(r.kind || "").toLowerCase();
+        let inputType = r.input_type;
+        if (!inputType) {
+          if (k === "camera") inputType = "camera";
+          else if (k === "image" || k === "images" || k === "photo") inputType = "image";
+          else if (k === "video") inputType = "video";
+          else inputType = "link";
+        }
+        let linkSource = r.link_source;
+        let contentId = r.content_id;
+        if (r.url_key && r.url_key.includes(":")) {
+          const idx = r.url_key.indexOf(":");
+          if (!linkSource) linkSource = mapSource(r.url_key.slice(0, idx));
+          if (!contentId) contentId = r.url_key.slice(idx + 1);
+        }
+        let nextInput = r.input || "";
+        if (!nextInput && inputType === "link" && r.url_key) {
+          const cached = db.prepare("SELECT source_url FROM recipe_url_cache WHERE url_key = ?").get(r.url_key);
+          if (cached?.source_url) nextInput = cached.source_url;
+        }
+        let nextStatus = r.status;
+        if (nextStatus === "nonFood") nextStatus = "non_recipe";
+        else if (nextStatus === "completed") nextStatus = "uncommitted";
+        upd.run(inputType, linkSource, contentId, nextInput, nextStatus, r.id);
+      }
+    });
+    tx();
+  } catch (err) {
+    console.warn("[db] backfillLlmParseLogs skipped:", err.message);
+  }
+})();
 
 function getSetting(key, fallback = "") {
   const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
@@ -691,6 +917,41 @@ function seedIfEmpty() {
 }
 
 seedIfEmpty();
+
+function seedDefaultLlmAccountIfEmpty() {
+  try {
+    const count = db.prepare("SELECT COUNT(*) AS c FROM llm_accounts").get().c;
+    if (count > 0) return;
+    const activeCfg = db.prepare("SELECT * FROM app_configs WHERE is_active = 1 ORDER BY id DESC LIMIT 1").get();
+    const envKey = String(process.env.ARK_API_KEY || activeCfg?.llm_api_key || "").trim();
+    if (!envKey) return;
+    const endpoint = String(
+      process.env.ARK_API_ENDPOINT ||
+        activeCfg?.llm_endpoint ||
+        "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+    ).trim();
+    const modelName = String(
+      activeCfg?.llm_model_name || "doubao-seed-2-0-lite-260215"
+    ).trim();
+    db.prepare(`
+      INSERT INTO llm_accounts (
+        name, provider, endpoint, model_name, api_key,
+        is_active, is_enabled, priority, daily_limit, notes, created_by
+      ) VALUES (?, ?, ?, ?, ?, 1, 1, 10, 0, ?, 'system')
+    `).run(
+      "火山方舟主账号（默认）",
+      endpoint.includes("volces.com") ? "volcengine" : "custom",
+      endpoint,
+      modelName,
+      envKey,
+      "由服务端环境变量 ARK_API_KEY 自动初始化导入，可在此直接更换 Key 或新增备用账号"
+    );
+  } catch (err) {
+    console.warn("[db] seedDefaultLlmAccountIfEmpty skipped:", err.message);
+  }
+}
+
+seedDefaultLlmAccountIfEmpty();
 
 module.exports = {
   db,

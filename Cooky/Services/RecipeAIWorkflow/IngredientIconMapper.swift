@@ -1,5 +1,7 @@
 import Foundation
 import SwiftUI
+import UIKit
+import CloudKit
 
 /// 原料类别定义
 public enum IngredientCategory: String, Codable, CaseIterable {
@@ -49,6 +51,26 @@ public struct RemoteIngredientEntry: Codable {
     public let category: String
     public let iconName: String
     public let imageUrl: String
+    public let updatedVersion: Int?
+    public let cloudkitRecordName: String?
+
+    public init(
+        name: String,
+        englishName: String,
+        category: String,
+        iconName: String,
+        imageUrl: String,
+        updatedVersion: Int? = nil,
+        cloudkitRecordName: String? = nil
+    ) {
+        self.name = name
+        self.englishName = englishName
+        self.category = category
+        self.iconName = iconName
+        self.imageUrl = imageUrl
+        self.updatedVersion = updatedVersion
+        self.cloudkitRecordName = cloudkitRecordName
+    }
 }
 
 /// 远端热更新食材清单
@@ -92,7 +114,11 @@ public final class IngredientIconMapper: ObservableObject {
         loadRemoteManifestFromDisk()
     }
     
-    // MARK: - Remote Hot-Update
+    private let cachedImageVersionsKey = "cooky_ck_ingredient_img_versions_v1"
+    private let cloudKitContainerId = "iCloud.com.flamingowt.cooky"
+    private var inFlightCloudKitRecordNames: Set<String> = []
+
+    // MARK: - Remote Hot-Update (Metadata from Manifest + Images exclusively from CloudKit Public DB)
     public func applyRemoteManifest(_ manifest: RemoteIngredientManifest, persist: Bool = true) {
         remoteLock.lock()
         let isFullSync = (manifest.fullSync == true) || (remoteManifestVersion == 0)
@@ -115,6 +141,10 @@ public final class IngredientIconMapper: ObservableObject {
             }
         }
 
+        var cloudKitBatchQueue: [(recordName: String, iconName: String, targetVersion: Int)] = []
+        let cachedVersions = (UserDefaults.standard.dictionary(forKey: cachedImageVersionsKey) as? [String: Int]) ?? [:]
+        let fm = FileManager.default
+
         for item in manifest.ingredients {
             let cat = IngredientCategory(rawValue: item.category) ?? .auxiliary
             let icon = item.iconName.isEmpty ? "ing_remote_\(item.name.hashValue)" : item.iconName
@@ -125,8 +155,29 @@ public final class IngredientIconMapper: ObservableObject {
                 iconName: icon
             )
             remoteEntriesByName[item.name] = item
-            if !item.imageUrl.isEmpty {
-                downloadAndCacheImageIfNeeded(iconName: icon, urlString: item.imageUrl)
+
+            // 去重规则 1：App 内置 Assets.xcassets 已有该食材图片，绝不重复下载存储
+            if UIImage(named: icon) != nil {
+                continue
+            }
+
+            let targetVersion = max(1, item.updatedVersion ?? manifest.version)
+            let recordName = (item.cloudkitRecordName?.isEmpty == false)
+                ? item.cloudkitRecordName!
+                : Self.defaultCloudKitRecordName(iconName: icon)
+
+            // 去重规则 2：本地缓存已存在且版本号 >= 当前目标版本，跳过下载
+            if let dir = remoteImageCacheDir {
+                let dest = dir.appendingPathComponent("\(icon).jpg")
+                let localVer = cachedVersions[icon] ?? 0
+                if fm.fileExists(atPath: dest.path) && localVer >= targetVersion {
+                    continue
+                }
+            }
+
+            if !recordName.isEmpty && !inFlightCloudKitRecordNames.contains(recordName) {
+                inFlightCloudKitRecordNames.insert(recordName)
+                cloudKitBatchQueue.append((recordName: recordName, iconName: icon, targetVersion: targetVersion))
             }
         }
 
@@ -140,16 +191,28 @@ public final class IngredientIconMapper: ObservableObject {
             deletedIngredients: nil
         )
         remoteLock.unlock()
-        
+
         if persist, let url = remoteManifestURL, let data = try? JSONEncoder().encode(snapshotToSave) {
             try? data.write(to: url, options: .atomic)
         }
         DispatchQueue.main.async {
             self.remoteRevision &+= 1
         }
-        print("✅ [RemoteIngredients] Applied \(isFullSync ? "full" : "delta") manifest v\(manifest.version): +\(manifest.ingredients.count) items, +\(manifest.aliases.count) aliases (total \(snapshotToSave.ingredients.count) items)")
+        print("✅ [RemoteIngredients] Applied \(isFullSync ? "full" : "delta") manifest v\(manifest.version): +\(manifest.ingredients.count) items, +\(manifest.aliases.count) aliases, queued \(cloudKitBatchQueue.count) CloudKit Public DB images")
+
+        if !cloudKitBatchQueue.isEmpty {
+            fetchImagesFromCloudKitPublicDB(queue: cloudKitBatchQueue)
+        }
     }
-    
+
+    private static func defaultCloudKitRecordName(iconName: String) -> String {
+        let cleaned = iconName
+            .lowercased()
+            .replacingOccurrences(of: "[^a-z0-9_]", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return cleaned.isEmpty ? "" : "pub_ing_\(cleaned)"
+    }
+
     private func loadRemoteManifestFromDisk() {
         guard let url = remoteManifestURL,
               let data = try? Data(contentsOf: url),
@@ -158,28 +221,84 @@ public final class IngredientIconMapper: ObservableObject {
         }
         applyRemoteManifest(manifest, persist: false)
     }
-    
+
     public func cachedRemoteImagePath(for iconName: String) -> String? {
         guard !iconName.isEmpty, let dir = remoteImageCacheDir else { return nil }
         let fileURL = dir.appendingPathComponent("\(iconName).jpg")
         return FileManager.default.fileExists(atPath: fileURL.path) ? fileURL.path : nil
     }
-    
-    private func downloadAndCacheImageIfNeeded(iconName: String, urlString: String) {
-        guard let dir = remoteImageCacheDir,
-              let url = URL(string: urlString) else { return }
-        let dest = dir.appendingPathComponent("\(iconName).jpg")
-        guard !FileManager.default.fileExists(atPath: dest.path) else { return }
-        URLSession.shared.dataTask(with: url) { data, resp, error in
-            guard error == nil,
-                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let data, !data.isEmpty else { return }
-            try? data.write(to: dest, options: .atomic)
-            DispatchQueue.main.async {
-                DishImageLoader.invalidate(name: iconName)
-                self.remoteRevision &+= 1
+
+    /// 批量从 CloudKit Public Database 拉取补充食材图片到本地缓存（不消耗任何 ECS 图片带宽）
+    private func fetchImagesFromCloudKitPublicDB(queue: [(recordName: String, iconName: String, targetVersion: Int)]) {
+        guard let cacheDir = remoteImageCacheDir else { return }
+        let publicDB = CKContainer(identifier: cloudKitContainerId).publicCloudDatabase
+
+        let batchSize = 40
+        var offset = 0
+        while offset < queue.count {
+            let end = min(offset + batchSize, queue.count)
+            let chunk = Array(queue[offset..<end])
+            offset = end
+
+            let metaByRecordName = Dictionary(uniqueKeysWithValues: chunk.map { ($0.recordName, $0) })
+            let recordIDs = chunk.map { CKRecord.ID(recordName: $0.recordName) }
+
+            let op = CKFetchRecordsOperation(recordIDs: recordIDs)
+            op.desiredKeys = ["imageAsset", "iconName", "version"]
+            op.qualityOfService = .utility
+
+            var updatedIcons: [(iconName: String, version: Int)] = []
+
+            op.perRecordResultBlock = { [weak self] recordID, result in
+                guard let self, let meta = metaByRecordName[recordID.recordName] else { return }
+                switch result {
+                case .success(let record):
+                    if let asset = record["imageAsset"] as? CKAsset,
+                       let assetURL = asset.fileURL,
+                       let data = try? Data(contentsOf: assetURL),
+                       !data.isEmpty {
+                        let dest = cacheDir.appendingPathComponent("\(meta.iconName).jpg")
+                        do {
+                            try data.write(to: dest, options: .atomic)
+                            let remoteVer = (record["version"] as? Int) ?? meta.targetVersion
+                            updatedIcons.append((iconName: meta.iconName, version: max(remoteVer, meta.targetVersion)))
+                        } catch {
+                            print("⚠️ [CloudKitPublicIngredients] Write cache failed for \(meta.iconName): \(error.localizedDescription)")
+                        }
+                    }
+                case .failure(let err):
+                    print("⚠️ [CloudKitPublicIngredients] Record \(recordID.recordName) not ready yet: \(err.localizedDescription)")
+                }
             }
-        }.resume()
+
+            op.fetchRecordsResultBlock = { [weak self] _ in
+                guard let self else { return }
+                self.remoteLock.lock()
+                for item in chunk {
+                    self.inFlightCloudKitRecordNames.remove(item.recordName)
+                }
+                if !updatedIcons.isEmpty {
+                    var versions = (UserDefaults.standard.dictionary(forKey: self.cachedImageVersionsKey) as? [String: Int]) ?? [:]
+                    for entry in updatedIcons {
+                        versions[entry.iconName] = entry.version
+                    }
+                    UserDefaults.standard.set(versions, forKey: self.cachedImageVersionsKey)
+                }
+                self.remoteLock.unlock()
+
+                if !updatedIcons.isEmpty {
+                    DispatchQueue.main.async {
+                        for entry in updatedIcons {
+                            DishImageLoader.invalidate(name: entry.iconName)
+                        }
+                        self.remoteRevision &+= 1
+                        print("☁️ [CloudKitPublicIngredients] Cached \(updatedIcons.count) images from CloudKit Public DB")
+                    }
+                }
+            }
+
+            publicDB.add(op)
+        }
     }
 
     /// 仅供 SwiftUI 视图实时查询（不上报缺失食材），支持热更新下载后即时刷新出图

@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 
@@ -6,10 +7,13 @@ public struct RecipeCalendarView: View {
     public let dishes: [Dish]
     @Binding public var cookingRecords: [CookingRecord]
     public let onSelectDish: (Dish, CGRect) -> Void
+    public var onSelectCalendarDeck: (([CalendarDeckCardItem], Int, CGRect) -> Void)? = nil
     public let onGoToRecipes: () -> Void
     public var onTapProfile: () -> Void = {}
     
     @ObservedObject private var dataManager = RecipeDataManager.shared
+    @ObservedObject private var cloudSync = CookyCloudSyncManager.shared
+    @ObservedObject private var storeKit = CookyStoreKitManager.shared
     
     private enum CalendarDisplayMode: String {
         case month = "月"
@@ -31,6 +35,8 @@ public struct RecipeCalendarView: View {
     @State private var showMonthPlannerSheet: Bool = false
     @State private var showPhotoCaptureSheet: Bool = false
     @State private var showQuickTodayCamera: Bool = false
+    @State private var quickCameraTargetDate: Date = Date()
+    @State private var selectedDayAlbumPhotoItem: PhotosPickerItem? = nil
     @State private var photoCaptureTargetDate: Date = Date()
     @State private var previewPhotoFileName: String? = nil
     
@@ -54,12 +60,14 @@ public struct RecipeCalendarView: View {
         dishes: [Dish],
         cookingRecords: Binding<[CookingRecord]>,
         onSelectDish: @escaping (Dish, CGRect) -> Void,
+        onSelectCalendarDeck: (([CalendarDeckCardItem], Int, CGRect) -> Void)? = nil,
         onGoToRecipes: @escaping () -> Void,
         onTapProfile: @escaping () -> Void = {}
     ) {
         self.dishes = dishes
         self._cookingRecords = cookingRecords
         self.onSelectDish = onSelectDish
+        self.onSelectCalendarDeck = onSelectCalendarDeck
         self.onGoToRecipes = onGoToRecipes
         self.onTapProfile = onTapProfile
     }
@@ -98,6 +106,18 @@ public struct RecipeCalendarView: View {
                 showSettings = false
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: CookyNotificationManager.didTapPushRouteNotification)) { _ in
+            showSettings = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: CookyCloudSyncManager.openEditProfileSheetNotification)) { _ in
+            let wasShowingSettings = showSettings
+            showSettings = false
+            // 若刚从设置 fullScreenCover 退场，等待其退场动画完成（~0.48s）再弹出编辑资料页，防止 SwiftUI 吞掉弹窗
+            let delay: TimeInterval = wasShowingSettings ? 0.50 : 0.18
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                showEditProfile = true
+            }
+        }
         .fullScreenCover(item: Binding(
             get: { previewPhotoFileName.map { CalendarPhotoPreviewItem(fileName: $0) } },
             set: { previewPhotoFileName = $0?.fileName }
@@ -110,20 +130,41 @@ public struct RecipeCalendarView: View {
             CalendarCameraPhotoSheet(date: photoCaptureTargetDate) { image, title in
                 addPhotoRecord(image: image, title: title, on: photoCaptureTargetDate)
             }
-            .presentationDetents([.height(265)])
+            .presentationDetents([.fraction(0.76), .large])
             .presentationDragIndicator(.visible)
         }
         .fullScreenCover(isPresented: $showQuickTodayCamera) {
             CalendarSystemCameraPicker { image in
                 showQuickTodayCamera = false
                 if let image {
-                    let today = Date()
-                    currentMonth = today
-                    currentWeekAnchor = today
-                    addPhotoRecord(image: image, title: "", on: today)
+                    let targetDate = quickCameraTargetDate
+                    currentMonth = targetDate
+                    currentWeekAnchor = targetDate
+                    addPhotoRecord(image: image, title: "", on: targetDate)
                 }
             }
             .ignoresSafeArea()
+        }
+        .onChange(of: selectedDayAlbumPhotoItem) { _, newItem in
+            guard let newItem else { return }
+            let targetDate = selectedDate ?? Date()
+            if isEditingDayRecords {
+                isEditingDayRecords = false
+            }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    await MainActor.run {
+                        addPhotoRecord(image: image, title: "", on: targetDate)
+                        selectedDayAlbumPhotoItem = nil
+                    }
+                } else {
+                    await MainActor.run {
+                        selectedDayAlbumPhotoItem = nil
+                        dataManager.showToast("读取照片失败，请重试")
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showEditProfile) {
             EditProfileSheet(isPresented: $showEditProfile)
@@ -203,6 +244,7 @@ public struct RecipeCalendarView: View {
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        quickCameraTargetDate = Date()
                         showQuickTodayCamera = true
                     } else {
                         dataManager.showToast("当前设备不支持相机")
@@ -219,10 +261,14 @@ public struct RecipeCalendarView: View {
             
             // 2. Avatar & Username / ID Row (点击头像或用户名统一进入个人资料与头像编辑页，移除页面上的编辑铅笔图标)
             HStack(spacing: 16) {
-                // Circular Avatar (Tap to open unified profile & avatar editor)
+                // Circular Avatar (游客点击直接弹出登录，登录态进入资料编辑)
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    showEditProfile = true
+                    if cloudSync.isGuestMode {
+                        NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+                    } else {
+                        showEditProfile = true
+                    }
                 }) {
                     MinimalistAvatarView(size: 72, showCameraBadge: false)
                 }
@@ -230,10 +276,14 @@ public struct RecipeCalendarView: View {
                 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        // 点击用户名同样打开合并后的个人资料与头像编辑页
+                        // 点击用户名：游客弹出登录，登录态进入资料编辑
                         Button(action: {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            showEditProfile = true
+                            if cloudSync.isGuestMode {
+                                NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+                            } else {
+                                showEditProfile = true
+                            }
                         }) {
                             Text(dataManager.userNickname)
                                 .font(.system(size: 22, weight: .bold))
@@ -242,52 +292,84 @@ public struct RecipeCalendarView: View {
                         }
                         .buttonStyle(.plain)
                         
-                        // 收起为用户名右侧精致小 VIP 徽章（点击仍可进入 VIP 页面）
-                        Button(action: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            showVIPSheet = true
-                        }) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "crown.fill")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                Text("VIP")
-                                    .font(.system(size: 10, weight: .black, design: .rounded))
-                            }
-                            .foregroundColor(dataManager.isVIP ? Color(red: 0.24, green: 0.16, blue: 0.04) : Color(red: 0.45, green: 0.35, blue: 0.20))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                Capsule().fill(
-                                    LinearGradient(
-                                        colors: dataManager.isVIP
-                                            ? [Color(red: 0.99, green: 0.88, blue: 0.56), Color(red: 0.90, green: 0.69, blue: 0.30)]
-                                            : [Color(red: 0.95, green: 0.91, blue: 0.84), Color(red: 0.90, green: 0.85, blue: 0.77)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
+                        // 三态徽章：游客无徽章；VIP 显示香槟金 VIP 标；免费用户显示灰白 VIP 标 + 本月剩余次数（点击可开通 VIP）
+                        if !cloudSync.isGuestMode {
+                            if dataManager.isVIP {
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    showVIPSheet = true
+                                }) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "crown.fill")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                        Text("VIP")
+                                            .font(.system(size: 10, weight: .black, design: .rounded))
+                                    }
+                                    .foregroundColor(Color(red: 0.24, green: 0.16, blue: 0.04))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        Capsule().fill(
+                                            LinearGradient(
+                                                colors: [Color(red: 0.99, green: 0.88, blue: 0.56), Color(red: 0.90, green: 0.69, blue: 0.30)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
                                     )
-                                )
-                            )
-                            .overlay(
-                                Capsule().stroke(Color(red: 0.82, green: 0.64, blue: 0.30).opacity(0.35), lineWidth: 0.8)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    
-                    // ID Number with copy button
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        UIPasteboard.general.string = dataManager.userIdNumber
-                        dataManager.showToast("已复制私厨号: \(dataManager.userIdNumber)")
-                    }) {
-                        HStack(spacing: 4) {
-                            Text("私厨号:\(dataManager.userIdNumber)")
-                                .font(.system(size: 12, weight: .regular))
-                                .foregroundColor(Color(uiColor: .secondaryLabel))
-                            
-                            Image(systemName: "square.on.square")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Color(uiColor: .secondaryLabel))
+                                    .overlay(
+                                        Capsule().stroke(Color(red: 0.82, green: 0.64, blue: 0.30).opacity(0.35), lineWidth: 0.8)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                HStack(spacing: 5) {
+                                    Button(action: {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        showVIPSheet = true
+                                    }) {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "crown.fill")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                            Text("VIP")
+                                                .font(.system(size: 10, weight: .black, design: .rounded))
+                                        }
+                                        .foregroundColor(Color(red: 0.54, green: 0.54, blue: 0.56))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3.5)
+                                        .background(
+                                            Capsule().fill(Color(red: 0.93, green: 0.93, blue: 0.94))
+                                        )
+                                        .overlay(
+                                            Capsule().stroke(Color.black.opacity(0.08), lineWidth: 0.8)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button(action: {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        showVIPSheet = true
+                                    }) {
+                                        let freeQuotaText = cloudSync.topUpRemainingCount > 0
+                                            ? "本月剩余 \(cloudSync.monthlyRemainingCount)+\(cloudSync.topUpRemainingCount) 次"
+                                            : "本月剩余 \(cloudSync.monthlyRemainingCount) 次"
+                                        Text(freeQuotaText)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundColor(cloudSync.totalRemainingParseCount > 0 ? Color(red: 0.34, green: 0.31, blue: 0.27) : Color(red: 0.54, green: 0.52, blue: 0.49))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                Capsule().fill(
+                                                    cloudSync.totalRemainingParseCount > 0
+                                                        ? Color(red: 0.94, green: 0.92, blue: 0.89)
+                                                        : Color(red: 0.94, green: 0.93, blue: 0.91)
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
                         }
                     }
                 }
@@ -299,64 +381,144 @@ public struct RecipeCalendarView: View {
         .padding(.vertical, 4)
     }
     
-    // MARK: - VIP Banner (Changed Color: Luxury Champagne Gold & Warm Amber)
+    // MARK: - 外部 VIP 状态卡（与 VIP 内部卡片完全同色，展示剩余次数与有效期）
     private var vipBanner: some View {
-        Button(action: {
+        let tier = cloudSync.vipTier
+        let theme = tier.cardTheme
+        let monthlyRemain = cloudSync.monthlyRemainingCount
+        let monthlyAllowance = max(1, cloudSync.currentMonthlyAllowance)
+        let topUp = cloudSync.topUpRemainingCount
+        let progress: CGFloat = tier.isVIP
+            ? min(1.0, max(0.0, CGFloat(monthlyRemain) / CGFloat(monthlyAllowance)))
+            : min(1.0, max(0.0, CGFloat(monthlyRemain) / CGFloat(max(1, monthlyAllowance))))
+
+        let actionTitle: String = {
+            switch tier {
+            case .free: return "开通会员"
+            case .monthly, .annual: return "立即续费"
+            case .lifetime: return "查看特权"
+            }
+        }()
+
+        let statusBadgeText: String = {
+            switch tier {
+            case .free: return "未开通"
+            case .monthly, .annual: return "生效中"
+            case .lifetime: return "永久尊享"
+            }
+        }()
+
+        let subtitleText: String = tier.isVIP
+            ? storeKit.formattedExpirationSummary
+            : "首月享 5 次解析 · 后续每月 2 次"
+
+        let quotaLeftText: String = tier.isVIP
+            ? "本月剩余 \(monthlyRemain)/\(monthlyAllowance) 次"
+            : "本月剩余 \(monthlyRemain) 次"
+
+        return Button(action: {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             showVIPSheet = true
         }) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "diamond.fill")
-                            .font(.system(size: 13, weight: .black))
-                            .foregroundColor(.black)
-                        
-                        Text("VIP")
-                            .font(.system(size: 16, weight: .black, design: .rounded))
-                            .foregroundColor(.black)
-                        
-                        if dataManager.isVIP {
-                            Text("已激活")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(Color(red: 0.984, green: 0.886, blue: 0.655))
+            VStack(alignment: .leading, spacing: 11) {
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "crown.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(theme.accentColor)
+
+                        Text(tier.isVIP ? tier.displayName : "Cooky 私厨 VIP")
+                            .font(.system(size: 15.5, weight: .bold))
+                            .foregroundColor(theme.primaryText)
+                    }
+
+                    Text(statusBadgeText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(theme.badgeText)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(theme.badgeBg))
+
+                    Spacer()
+
+                    Text(actionTitle)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(theme.ctaText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(theme.ctaBg))
+                }
+
+                if tier != .lifetime {
+                    HStack(spacing: 5) {
+                        Image(systemName: tier.isVIP ? "calendar" : "sparkles")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(theme.secondaryText)
+                        Text(subtitleText)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(theme.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(height: 0.7)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(quotaLeftText)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(theme.primaryText)
+                            .monospacedDigit()
+
+                        Spacer()
+
+                        if topUp > 0 {
+                            Text("加量包剩余 \(topUp) 次")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(theme.badgeText)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(Color.black)
-                                .clipShape(Capsule())
+                                .background(Capsule().fill(theme.badgeBg))
+                                .monospacedDigit()
                         }
                     }
-                    
-                    Text(dataManager.isVIP ? "私厨尊享特权已生效 · 畅享无限 AI 解析与秘制菜谱" : "限时 2 折成为 VIP · 畅享专属秘制菜谱")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.black.opacity(0.85))
+
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(theme.trackColor)
+                            Capsule()
+                                .fill(
+                                    LinearGradient(
+                                        colors: theme.accentGradient,
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                )
+                                .frame(width: monthlyRemain > 0 ? max(8, geo.size.width * progress) : 0)
+                        }
+                    }
+                    .frame(height: 4)
                 }
-                
-                Spacer()
-                
-                Text(dataManager.isVIP ? "查看特权" : "立享 2 折")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black)
-                    .clipShape(Capsule())
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [
-                                Color(red: 0.984, green: 0.886, blue: 0.655), // Champagne gold
-                                Color(red: 0.929, green: 0.765, blue: 0.455)  // Warm golden amber
-                            ],
+                            colors: theme.backgroundColors,
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .shadow(color: Color.black.opacity(0.06), radius: 8, y: 3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(theme.borderColor, lineWidth: 0.9)
+                    )
+                    .shadow(color: Color.black.opacity(tier.isVIP ? 0.12 : 0.05), radius: 10, y: 4)
             )
         }
         .buttonStyle(ScaleButtonStyle())
@@ -379,7 +541,8 @@ public struct RecipeCalendarView: View {
     // Share Kitchen Profile
     private func shareProfile() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let shareText = "【\(dataManager.userNickname)私厨】食谱日历 · 私厨号: \(dataManager.userIdNumber)\n已记录 \(cookingRecords.count) 道下厨美味，欢迎来我的私厨空间！"
+        let idSuffix = dataManager.userIdNumber.isEmpty ? "" : " · 私厨号: \(dataManager.userIdNumber)"
+        let shareText = "【\(dataManager.userNickname)私厨】食谱日历\(idSuffix)\n已记录 \(cookingRecords.count) 道下厨美味，欢迎来我的私厨空间！"
         let activityVC = UIActivityViewController(activityItems: [shareText], applicationActivities: nil)
         
         if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
@@ -632,7 +795,9 @@ public struct RecipeCalendarView: View {
                                 HStack(spacing: 8) {
                                     Button(action: {
                                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                        onSelectDish(dish, dayFrames[dayKey] ?? .zero)
+                                        let dayValidRecords = recordsForDate(date).filter { $0.isPhotoCard || dishMap[$0.dishId] != nil }
+                                        let idx = dayValidRecords.firstIndex(where: { $0.id == rec.id }) ?? 0
+                                        openCardDeck(for: date, initialIndex: idx)
                                     }) {
                                         HStack(spacing: 8) {
                                             if rec.isPlanned {
@@ -707,8 +872,8 @@ public struct RecipeCalendarView: View {
                 }
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
-                .onLongPressGesture(minimumDuration: 0.42) {
-                    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 14) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     selectedDate = date
                     photoCaptureTargetDate = date
                     showPhotoCaptureSheet = true
@@ -866,23 +1031,20 @@ public struct RecipeCalendarView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard Date() > suppressDayTapUntil else { return }
-            if isSelected, totalCount == 1, let first = firstCompletedRecord {
+            let dayValidRecords = recordsForDate(date).filter { $0.isPhotoCard || dishMap[$0.dishId] != nil }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                selectedDate = date
+            }
+            if !dayValidRecords.isEmpty {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                if let photo = first.photoFileName, !photo.isEmpty {
-                    previewPhotoFileName = photo
-                } else if let dish = dishMap[first.dishId] {
-                    onSelectDish(dish, dayFrames[dayKey] ?? .zero)
-                }
+                openCardDeck(for: date, initialIndex: 0)
             } else {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                    selectedDate = date
-                }
             }
         }
-        .onLongPressGesture(minimumDuration: 0.42) {
-            suppressDayTapUntil = Date().addingTimeInterval(0.6)
-            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        .onLongPressGesture(minimumDuration: 0.22, maximumDistance: 14) {
+            suppressDayTapUntil = Date().addingTimeInterval(0.45)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             selectedDate = date
             photoCaptureTargetDate = date
             showPhotoCaptureSheet = true
@@ -1029,7 +1191,7 @@ public struct RecipeCalendarView: View {
                             .foregroundColor(Color(uiColor: .tertiaryLabel))
                             .padding(.top, 4)
                         
-                        Text("这天还没有记录 · 长按日期可拍照/传图，或点下方添加菜谱")
+                        Text("这天还没有记录 · 点下方添加菜谱、拍照或传图")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundColor(Color(uiColor: .secondaryLabel))
                             .multilineTextAlignment(.center)
@@ -1044,35 +1206,69 @@ public struct RecipeCalendarView: View {
                     )
                 }
                 
-                // 最底部常驻「+」加号栏：点击弹出可添加的菜谱列表
-                Button(action: {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if isEditingDayRecords {
-                        isEditingDayRecords = false
+                // 最底部常驻三等分快捷栏：添加菜谱 / 相机 / 相册
+                HStack(spacing: 10) {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if isEditingDayRecords {
+                            isEditingDayRecords = false
+                        }
+                        showDishPickerSheet = true
+                    }) {
+                        calendarBottomActionLabel(icon: "plus", title: "添加菜谱")
                     }
-                    showDishPickerSheet = true
-                }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 15, weight: .bold))
-                        Text("添加菜谱")
-                            .font(.system(size: 14, weight: .semibold))
+                    .buttonStyle(.plain)
+                    
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if isEditingDayRecords {
+                            isEditingDayRecords = false
+                        }
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            quickCameraTargetDate = activeDate
+                            showQuickTodayCamera = true
+                        } else {
+                            dataManager.showToast("当前设备不支持相机")
+                        }
+                    }) {
+                        calendarBottomActionLabel(icon: "camera", title: "相机")
                     }
-                    .foregroundColor(Color(red: 0.32, green: 0.30, blue: 0.28))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color(uiColor: .systemBackground).opacity(0.9))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(Color.black.opacity(0.10), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
-                            )
-                    )
+                    .buttonStyle(.plain)
+                    
+                    PhotosPicker(
+                        selection: $selectedDayAlbumPhotoItem,
+                        matching: .images,
+                        photoLibrary: .shared()
+                    ) {
+                        calendarBottomActionLabel(icon: "photo.on.rectangle", title: "相册")
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
+    }
+    
+    @ViewBuilder
+    private func calendarBottomActionLabel(icon: String, title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .bold))
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .foregroundColor(Color(red: 0.32, green: 0.30, blue: 0.28))
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(uiColor: .systemBackground).opacity(0.9))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.black.opacity(0.10), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+                )
+        )
     }
     
     @ViewBuilder
@@ -1187,11 +1383,7 @@ public struct RecipeCalendarView: View {
             .onTapGesture {
                 guard !isEditingDayRecords else { return }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                if record.isPhotoCard, let photo = record.photoFileName {
-                    previewPhotoFileName = photo
-                } else if let dish = dish {
-                    onSelectDish(dish, dayFrames[dayKey] ?? .zero)
-                }
+                openCardDeck(for: record.date, initialIndex: idx)
             }
             .onLongPressGesture(minimumDuration: 0.4) {
                 guard !isEditingDayRecords else { return }
@@ -1236,6 +1428,41 @@ public struct RecipeCalendarView: View {
         let dayStart = calendar.startOfDay(for: date)
         return recordsByDay[dayStart] ?? []
     }
+
+    private func openCardDeck(for date: Date, initialIndex: Int = 0) {
+        let validRecords = recordsForDate(date).filter { $0.isPhotoCard || dishMap[$0.dishId] != nil }
+        guard !validRecords.isEmpty else { return }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
+        let dateLabel = f.string(from: date)
+
+        let deckItems: [CalendarDeckCardItem] = validRecords.compactMap { rec in
+            if !rec.isPhotoCard, let dish = dishMap[rec.dishId] {
+                return .dish(dish)
+            } else if let photoName = rec.photoFileName, !photoName.isEmpty {
+                let title = (rec.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "下厨随手拍"
+                let note = (rec.note?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "记录这一餐的烟火日常"
+                return .photo(CalendarPhotoCardPayload(
+                    id: rec.id,
+                    fileName: photoName,
+                    title: title,
+                    note: note,
+                    dateLabel: dateLabel
+                ))
+            }
+            return nil
+        }
+        guard !deckItems.isEmpty else { return }
+        let safeIndex = min(max(0, initialIndex), deckItems.count - 1)
+        let dayKey = calendar.startOfDay(for: date)
+        let sourceRect = dayFrames[dayKey] ?? .zero
+        if let onSelectCalendarDeck {
+            onSelectCalendarDeck(deckItems, safeIndex, sourceRect)
+        } else if case .dish(let dish) = deckItems[safeIndex] {
+            onSelectDish(dish, sourceRect)
+        }
+    }
     
     private func toggleDish(_ dish: Dish, on date: Date) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1251,7 +1478,7 @@ public struct RecipeCalendarView: View {
                 date: date,
                 dishId: dish.id,
                 note: dish.subtitle,
-                isPlanned: isFutureDate
+                isPlanned: false
             )
             withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
                 cookingRecords.append(newRecord)
@@ -1417,7 +1644,7 @@ public struct RecipeCalendarView: View {
     
     private func removeRecord(_ record: CookingRecord) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+        withAnimation(.easeInOut(duration: 0.52)) {
             cookingRecords.removeAll { $0.id == record.id }
         }
     }
@@ -1514,6 +1741,8 @@ public struct RecipeCalendarView: View {
 // MARK: - Unified Profile & Avatar Edit Sheet
 struct EditProfileSheet: View {
     @ObservedObject private var dataManager = RecipeDataManager.shared
+    @ObservedObject private var cloudSync = CookyCloudSyncManager.shared
+    @ObservedObject private var storeKit = CookyStoreKitManager.shared
     @Binding var isPresented: Bool
     
     @State private var nickname: String = ""
@@ -1622,34 +1851,37 @@ struct EditProfileSheet: View {
                     .padding(.vertical, 6)
                 }
                 
-                // 2. 私厨身份（限 4 字昵称 + 私厨号）
+                // 2. 私厨身份（限 4 汉字 / 8 字母 + 私厨号）
                 Section(
                     header: Text("私厨身份"),
-                    footer: Text("昵称最多 4 个字，保存后将同步展示在首页「xxx.de私厨」。")
+                    footer: Text("昵称最多 4 个汉字或 8 个英文字母，保存后将同步展示在首页「xxx.de私厨」。")
                 ) {
                     HStack {
                         Text("昵称")
                             .font(.system(size: 15))
                         Spacer()
-                        TextField("最多 4 个字", text: $nickname)
+                        TextField("最多 4 汉字 / 8 字母", text: $nickname)
                             .multilineTextAlignment(.trailing)
                             .onChange(of: nickname) { _, newValue in
-                                if newValue.count > 4 {
-                                    nickname = String(newValue.prefix(4))
+                                let clamped = RecipeDataManager.clampedNickname(newValue)
+                                if clamped != newValue {
+                                    nickname = clamped
                                 }
                             }
-                        Text("\(nickname.count)/4")
+                        Text("\(RecipeDataManager.nicknameVisualUnits(nickname))/\(RecipeDataManager.maxNicknameVisualUnits)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(Color(uiColor: .tertiaryLabel))
                             .monospacedDigit()
                     }
                     
-                    HStack {
-                        Text("私厨号")
-                            .font(.system(size: 15))
-                        Spacer()
-                        Text(dataManager.userIdNumber)
-                            .foregroundColor(Color(uiColor: .secondaryLabel))
+                    if !dataManager.userIdNumber.isEmpty {
+                        HStack {
+                            Text("私厨号")
+                                .font(.system(size: 15))
+                            Spacer()
+                            Text(dataManager.userIdNumber)
+                                .foregroundColor(Color(uiColor: .secondaryLabel))
+                        }
                     }
                 }
             }
@@ -1658,6 +1890,7 @@ struct EditProfileSheet: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") {
+                        UserDefaults.standard.set(true, forKey: "cooky_has_completed_nickname_setup_v1")
                         isPresented = false
                     }
                 }
@@ -1671,7 +1904,7 @@ struct EditProfileSheet: View {
                 }
             }
             .onAppear {
-                nickname = dataManager.userNickname
+                nickname = (dataManager.userNickname == "游客") ? "" : dataManager.userNickname
                 bio = dataManager.userBio
             }
         }
@@ -2001,31 +2234,49 @@ private struct CalendarPhotoLightboxView: View {
     }
 }
 
-// MARK: - 长按日期弹出：带照相机的相册（拍照或选图存为日历卡片）
+// MARK: - 长按日期直接弹出：首格为相机按钮的原生相册网格（支持拍照或点选相册照片直接存为日历卡片）
 private struct CalendarCameraPhotoSheet: View {
     let date: Date
     let onPhotoPicked: (UIImage, String) -> Void
     @Environment(\.dismiss) private var dismiss
-    
-    @State private var noteTitle: String = ""
-    @State private var selectedPhotoItem: PhotosPickerItem? = nil
+
+    @State private var authStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var assets: [PHAsset] = []
+    @State private var loadingAssetId: String? = nil
     @State private var showCamera: Bool = false
     @State private var showCameraUnavailableAlert: Bool = false
-    
+
+    private let imageManager = PHCachingImageManager()
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2.5), count: 3)
+
     private var dateLabel: String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "M月d日"
         return f.string(from: date)
     }
-    
+
     var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                Text("记录 \(dateLabel) 美食照片")
-                    .font(.system(size: 18, weight: .bold))
+        VStack(spacing: 0) {
+            // 顶部极简标题栏
+            HStack(spacing: 10) {
+                Text("\(dateLabel) · 选择照片")
+                    .font(.system(size: 16.5, weight: .bold))
                     .foregroundColor(.primary)
+
                 Spacer()
+
+                if authStatus == .limited {
+                    Button("更多照片") {
+                        presentLimitedPicker()
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+                }
+
                 Button(action: { dismiss() }) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .bold))
@@ -2035,111 +2286,230 @@ private struct CalendarCameraPhotoSheet: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.top, 22)
-            
-            TextField("给这张美食照起个名字（可选，默认「下厨随手拍」）", text: $noteTitle)
-                .font(.system(size: 14))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .background(Color(uiColor: .secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            
-            HStack(spacing: 12) {
-                // 1. 现场拍照（柔和暖杏白底 + 琥珀焦糖图标）
-                Button(action: {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        showCamera = true
-                    } else {
-                        showCameraUnavailableAlert = true
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            Divider().opacity(0.45)
+
+            // 3 列原生相册网格（第 1 格固定为照相机按钮，紧接最新照片）
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVGrid(columns: columns, spacing: 2.5) {
+                    // 第 1 格：照相机入口
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            showCamera = true
+                        } else {
+                            showCameraUnavailableAlert = true
+                        }
+                    }) {
+                        GeometryReader { tileGeo in
+                            VStack(spacing: 7) {
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                Text("拍摄照片")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundColor(.primary)
+                            }
+                            .frame(width: tileGeo.size.width, height: tileGeo.size.width)
+                            .background(Color(uiColor: .secondarySystemBackground))
+                        }
+                        .aspectRatio(1, contentMode: .fit)
                     }
-                }) {
-                    VStack(spacing: 11) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundColor(Color(red: 0.80, green: 0.46, blue: 0.18))
-                            .frame(width: 48, height: 48)
-                            .background(
-                                Circle()
-                                    .fill(Color(uiColor: .systemBackground))
-                                    .shadow(color: Color(red: 0.65, green: 0.45, blue: 0.25).opacity(0.12), radius: 8, y: 3)
-                            )
-                        Text("立即拍照")
+                    .buttonStyle(.plain)
+
+                    // 第 2..N 格：用户相册最新照片
+                    ForEach(assets, id: \.localIdentifier) { asset in
+                        CalendarPhotoGridTile(
+                            asset: asset,
+                            imageManager: imageManager,
+                            isLoading: loadingAssetId == asset.localIdentifier
+                        ) {
+                            selectAsset(asset)
+                        }
+                    }
+                }
+                .padding(.top, 2.5)
+                .padding(.bottom, 28)
+
+                // 无相册权限时的友好引导（仍可通过第 1 格直接拍照）
+                if authStatus == .denied || authStatus == .restricted {
+                    VStack(spacing: 10) {
+                        Text("未开启相册访问权限")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundColor(.primary)
+                        Text("开启后可在此直接挑选相册美食照片，或点击上方「拍摄照片」直接拍照")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        Button("前往系统设置开启") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.black))
+                        .padding(.top, 4)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color(red: 0.985, green: 0.965, blue: 0.940))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(Color(red: 0.86, green: 0.76, blue: 0.65).opacity(0.45), lineWidth: 1)
-                            )
-                    )
+                    .padding(.vertical, 28)
                 }
-                .buttonStyle(.plain)
-                
-                // 2. 从相册选择（柔和雾蓝白底 + 莫兰迪蓝图标）
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    VStack(spacing: 11) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(Color(red: 0.24, green: 0.48, blue: 0.78))
-                            .frame(width: 48, height: 48)
-                            .background(
-                                Circle()
-                                    .fill(Color(uiColor: .systemBackground))
-                                    .shadow(color: Color(red: 0.24, green: 0.45, blue: 0.75).opacity(0.12), radius: 8, y: 3)
-                            )
-                        Text("从相册选择")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(.primary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
-                    .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(Color(red: 0.945, green: 0.965, blue: 0.990))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(Color(red: 0.68, green: 0.78, blue: 0.90).opacity(0.45), lineWidth: 1)
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
             }
-            
-            Spacer(minLength: 8)
         }
-        .padding(.horizontal, 20)
+        .background(Color(uiColor: .systemBackground))
+        .onAppear {
+            loadPhotosWithPermission()
+        }
         .fullScreenCover(isPresented: $showCamera) {
             CalendarSystemCameraPicker { image in
                 showCamera = false
                 if let image {
-                    onPhotoPicked(image, noteTitle)
+                    onPhotoPicked(image, "")
                     dismiss()
                 }
             }
             .ignoresSafeArea()
         }
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),
-                   let img = UIImage(data: data) {
-                    await MainActor.run {
-                        onPhotoPicked(img, noteTitle)
-                        dismiss()
-                    }
-                }
-            }
-        }
         .alert("当前设备不支持相机", isPresented: $showCameraUnavailableAlert) {
             Button("好的", role: .cancel) {}
         } message: {
-            Text("模拟器无法调用摄像头，请点击右侧「从相册选择」或使用真机拍照。")
+            Text("模拟器无法调用摄像头，请直接点选相册照片或使用真机拍照。")
+        }
+    }
+
+    private func loadPhotosWithPermission() {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        authStatus = current
+        switch current {
+        case .authorized, .limited:
+            fetchRecentAssets()
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                DispatchQueue.main.async {
+                    self.authStatus = newStatus
+                    if newStatus == .authorized || newStatus == .limited {
+                        self.fetchRecentAssets()
+                    }
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func fetchRecentAssets() {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 180
+        let result = PHAsset.fetchAssets(with: .image, options: options)
+        var fetched: [PHAsset] = []
+        fetched.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in
+            fetched.append(asset)
+        }
+        self.assets = fetched
+    }
+
+    private func selectAsset(_ asset: PHAsset) {
+        guard loadingAssetId == nil else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        loadingAssetId = asset.localIdentifier
+
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+        options.resizeMode = .fast
+        let targetSize = CGSize(width: 1600, height: 1600)
+
+        imageManager.requestImage(
+            for: asset,
+            targetSize: targetSize,
+            contentMode: .aspectFit,
+            options: options
+        ) { image, info in
+            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+            if isDegraded { return }
+            DispatchQueue.main.async {
+                self.loadingAssetId = nil
+                if let image {
+                    self.onPhotoPicked(image, "")
+                    self.dismiss()
+                }
+            }
+        }
+    }
+
+    private func presentLimitedPicker() {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              let rootVC = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        var topVC = rootVC
+        while let presented = topVC.presentedViewController {
+            topVC = presented
+        }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: topVC) { _ in
+            DispatchQueue.main.async {
+                self.fetchRecentAssets()
+            }
+        }
+    }
+}
+
+private struct CalendarPhotoGridTile: View {
+    let asset: PHAsset
+    let imageManager: PHCachingImageManager
+    let isLoading: Bool
+    let onTap: () -> Void
+
+    @State private var thumbnail: UIImage? = nil
+
+    var body: some View {
+        Button(action: onTap) {
+            GeometryReader { geo in
+                ZStack {
+                    Color(uiColor: .secondarySystemBackground)
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.width)
+                            .clipped()
+                    }
+                    if isLoading {
+                        Color.black.opacity(0.32)
+                        ProgressView()
+                            .tint(.white)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.width)
+            }
+            .aspectRatio(1, contentMode: .fit)
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            guard thumbnail == nil else { return }
+            let scale = UIScreen.main.scale
+            let pixelSize = CGSize(width: 130 * scale, height: 130 * scale)
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .opportunistic
+            opts.resizeMode = .fast
+            opts.isNetworkAccessAllowed = true
+            imageManager.requestImage(
+                for: asset,
+                targetSize: pixelSize,
+                contentMode: .aspectFill,
+                options: opts
+            ) { img, _ in
+                if let img {
+                    DispatchQueue.main.async {
+                        self.thumbnail = img
+                    }
+                }
+            }
         }
     }
 }
@@ -2165,6 +2535,14 @@ private struct CalendarSystemCameraPicker: UIViewControllerRepresentable {
         init(onPicked: @escaping (UIImage?) -> Void) { self.onPicked = onPicked }
         func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
             let img = info[.originalImage] as? UIImage
+            if let captured = img {
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                    guard status == .authorized || status == .limited else { return }
+                    PHPhotoLibrary.shared().performChanges({
+                        PHAssetChangeRequest.creationRequestForAsset(from: captured)
+                    }, completionHandler: nil)
+                }
+            }
             onPicked(img)
         }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
@@ -2172,3 +2550,4 @@ private struct CalendarSystemCameraPicker: UIViewControllerRepresentable {
         }
     }
 }
+

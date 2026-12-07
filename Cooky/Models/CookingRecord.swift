@@ -58,14 +58,23 @@ extension CookingRecord {
     public static func loadSaved(dishes: [Dish]) -> [CookingRecord] {
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([CookingRecord].self, from: data) {
-            return decoded
+            let cleaned = decoded.filter { !$0.isPlanned }
+            if cleaned.count != decoded.count {
+                save(cleaned)
+            }
+            return cleaned
         }
         return sampleRecords(dishes: dishes)
     }
     
-    public static func save(_ records: [CookingRecord]) {
+    public static let didSaveNotification = Notification.Name("CookyLocalCookingRecordsDidChange")
+
+    public static func save(_ records: [CookingRecord], triggerCloudSync: Bool = true) {
         if let encoded = try? JSONEncoder().encode(records) {
             UserDefaults.standard.set(encoded, forKey: storageKey)
+            if triggerCloudSync {
+                NotificationCenter.default.post(name: didSaveNotification, object: nil)
+            }
         }
     }
     

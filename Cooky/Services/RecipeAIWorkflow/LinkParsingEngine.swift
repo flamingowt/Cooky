@@ -45,7 +45,7 @@ public struct LinkParsingRulesConfig: Codable {
                     #"((?:https?:)?(?:\\/|\\u002[fF]|/){2}[^"'\s<>]*?(?:xhscdn\.com|ci\.xiaohongshu\.com|sns-webpic|sns-img)[^"'\s<>]*)"#
                 ],
                 excludeUrlKeywords: ["avatar", "sns-avatar", "logo", "fe-platform", "favicon", "emoticon", "qrcode"],
-                maxImages: 18
+                maxImages: 20
             ),
             LinkPlatformRule(
                 id: "douyin",
@@ -75,7 +75,7 @@ public struct LinkParsingRulesConfig: Codable {
                     #"<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']"#
                 ],
                 excludeUrlKeywords: ["avatar", "logo", "favicon", "music"],
-                maxImages: 18
+                maxImages: 20
             ),
             LinkPlatformRule(
                 id: "generic",
@@ -260,7 +260,8 @@ public final class LinkParsingEngine {
             }
         }
 
-        let maxCount = max(1, rule.maxImages ?? 18)
+        let hardImageLimit = 20
+        let maxCount = max(1, min(hardImageLimit, rule.maxImages ?? hardImageLimit))
         var seenAssetKeys = Set<String>()
         var targetImageURLs: [URL] = []
 
@@ -286,7 +287,14 @@ public final class LinkParsingEngine {
             seenAssetKeys.insert(baseKey)
 
             targetImageURLs.append(imgURL)
-            if targetImageURLs.count >= maxCount { break }
+            if targetImageURLs.count > hardImageLimit {
+                throw NSError(
+                    domain: "LinkParsingEngine",
+                    code: 4131,
+                    userInfo: [NSLocalizedDescriptionKey: "图片数量超过 20 张，暂无法处理"]
+                )
+            }
+            if targetImageURLs.count >= maxCount && rawImageCandidates.count <= hardImageLimit { break }
         }
 
         if !targetImageURLs.isEmpty {

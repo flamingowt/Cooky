@@ -12,6 +12,7 @@ public struct PendingRecipesSheetView: View {
     @State private var selectedItemForImport: PendingRecipeItem? = nil
     @State private var activeGalleryItem: PendingRecipeItem? = nil
     @State private var activeGalleryStepIndex: Int = 0
+    @State private var previewCoverPayload: CoverImagePreviewPayload? = nil
     #if DEBUG
     @State private var showDebugSheet: Bool = false
     @State private var debugTargetTaskId: String? = nil
@@ -50,6 +51,11 @@ public struct PendingRecipesSheetView: View {
                     .font(.system(size: 15, weight: .semibold))
                 }
             }
+            .fullScreenCover(item: $previewCoverPayload) { payload in
+                FullscreenCoverImageViewer(uiImage: payload.image) {
+                    previewCoverPayload = nil
+                }
+            }
             .fullScreenCover(item: $activeGalleryItem) { galleryItem in
                 let allIngs = galleryItem.mainIngredients.map(\.name)
                     + galleryItem.auxiliaryIngredients.map(\.name)
@@ -60,7 +66,7 @@ public struct PendingRecipesSheetView: View {
                         text: st.text,
                         isPrepStage: st.stage == "prep",
                         imageName: nil,
-                        imageData: st.stepImageData ?? galleryItem.coverImageData
+                        imageData: st.stepImageData
                     )
                 }
                 CookingModeOverlayView(
@@ -68,6 +74,9 @@ public struct PendingRecipesSheetView: View {
                     steps: sharedSteps,
                     ingredientNames: allIngs,
                     initialStepIndex: activeGalleryStepIndex,
+                    safeTop: 0,
+                    safeBottom: 16,
+                    usesSystemSafeArea: true,
                     onClose: {
                         activeGalleryItem = nil
                     }
@@ -150,6 +159,14 @@ public struct PendingRecipesSheetView: View {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .stroke(Color(uiColor: .separator).opacity(0.3), lineWidth: 0.5)
                         )
+                    } else if item.status == .failed {
+                        noImageGrayPlaceholder
+                            .frame(width: 80, height: 80)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(Color(uiColor: .separator).opacity(0.3), lineWidth: 0.5)
+                            )
                     } else {
                         coverImageView(for: item)
                             .frame(width: 80, height: 80)
@@ -186,7 +203,7 @@ public struct PendingRecipesSheetView: View {
                             }
                         }
                         
-                        if !item.englishTitle.isEmpty {
+                        if !item.englishTitle.isEmpty && item.englishTitle != "Parsing Recipe..." {
                             Text(item.englishTitle)
                                 .font(.system(size: 11.5, weight: .medium, design: .serif))
                                 .foregroundColor(.secondary)
@@ -207,31 +224,41 @@ public struct PendingRecipesSheetView: View {
                             .background(Color.accentColor.opacity(0.12))
                             .clipShape(Capsule())
                             .padding(.top, 2)
-                            
-                            Text(workflowManager.statusMessage.isEmpty ? "轻触返回首页查看解析动效" : workflowManager.statusMessage)
-                                .font(.system(size: 12))
-                                .foregroundColor(.secondary)
-                                .lineLimit(2)
-                                .padding(.top, 2)
                         } else if item.status == .queued {
-                            HStack(spacing: 5) {
-                                Image(systemName: "hourglass")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text("排队等待中...")
-                                    .font(.system(size: 10.5, weight: .bold))
-                            }
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(uiColor: .tertiarySystemGroupedBackground))
-                            .clipShape(Capsule())
-                            .padding(.top, 2)
-                            
-                            Text("前序任务完成后自动开始，轻触查看解析动效")
-                                .font(.system(size: 12))
+                            HStack(spacing: 8) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "hourglass")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("排队等待中...")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                }
                                 .foregroundColor(.secondary)
-                                .lineLimit(2)
-                                .padding(.top, 2)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                                .clipShape(Capsule())
+                                
+                                Spacer(minLength: 4)
+                                
+                                Button(action: {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    workflowManager.cancelPendingItem(id: item.id)
+                                }) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                        Text("取消")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.top, 2)
                         } else if item.status == .failed {
                             HStack(spacing: 5) {
                                 Image(systemName: "xmark.octagon.fill")
@@ -246,10 +273,10 @@ public struct PendingRecipesSheetView: View {
                             .clipShape(Capsule())
                             .padding(.top, 2)
                             
-                            Text(item.errorReason ?? "解析失败，请点击「重新识别」重试")
+                            Text("解析失败，本次不扣次数，请重新解析")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(.secondary)
-                                .lineLimit(isExpanded ? 4 : 2)
+                                .lineLimit(2)
                                 .padding(.top, 2)
                         } else if item.isNotFood {
                             HStack(spacing: 5) {
@@ -304,10 +331,10 @@ public struct PendingRecipesSheetView: View {
                                 .padding(.top, 1)
                             
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("解析未完成")
+                                Text("解析失败")
                                     .font(.system(size: 13.5, weight: .bold))
                                     .foregroundColor(.primary)
-                                Text(item.errorReason ?? "网络或模型解析异常，请点击「重新识别」重试，或删除该条记录。")
+                                Text("本次不扣次数，请点击「重新识别」重新解析。")
                                     .font(.system(size: 12.5))
                                     .foregroundColor(.secondary)
                                     .lineSpacing(3)
@@ -317,6 +344,14 @@ public struct PendingRecipesSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(red: 0.99, green: 0.94, blue: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        
+                        if let originalURL = item.extractedSourceURL {
+                            HStack {
+                                Spacer()
+                                OriginalRecipeLinkButton(url: originalURL)
+                            }
+                            .padding(.top, 2)
+                        }
                     } else if item.isNotFood {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -338,13 +373,22 @@ public struct PendingRecipesSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(red: 0.99, green: 0.94, blue: 0.92))
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        
+                        if let originalURL = item.extractedSourceURL {
+                            HStack {
+                                Spacer()
+                                OriginalRecipeLinkButton(url: originalURL)
+                            }
+                            .padding(.top, 2)
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: 16) {
-                        // 顶部大图（点击照片或右下角加号直接打开图片流）
+                        // 顶部大图（点击直接全屏打开封面原图）
                         Button(action: {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            activeGalleryStepIndex = -1
-                            activeGalleryItem = item
+                            if let data = item.coverImageData, let img = UIImage(data: data) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                previewCoverPayload = CoverImagePreviewPayload(image: img)
+                            }
                         }) {
                             ZStack(alignment: .bottomTrailing) {
                                 Color.clear
@@ -380,6 +424,22 @@ public struct PendingRecipesSheetView: View {
                         }
                         .buttonStyle(.plain)
                         .zIndex(1)
+                        
+                        if let originalURL = item.extractedSourceURL {
+                            HStack(alignment: .center, spacing: 8) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text("来自 \(OriginalRecipeLinkButton.platformInfo(for: originalURL).name)")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .foregroundColor(.secondary)
+                                
+                                Spacer(minLength: 8)
+                                
+                                OriginalRecipeLinkButton(url: originalURL)
+                            }
+                        }
                         
                         // 1. 4-Column Metrics Row（与入库后 DishDetailModalView 一致）
                         HStack(spacing: 0) {
@@ -459,8 +519,8 @@ public struct PendingRecipesSheetView: View {
                                     .padding(.top, 2)
                                     
                                     VStack(spacing: 10) {
-                                        ForEach(orderedSeasonings) { s in
-                                            seasoningBar(seasoning: s)
+                                        ForEach(Array(orderedSeasonings.enumerated()), id: \.element.id) { idx, s in
+                                            seasoningBar(seasoning: s, index: idx)
                                         }
                                     }
                                 }
@@ -576,42 +636,27 @@ public struct PendingRecipesSheetView: View {
                 }
             }
             
-            Divider()
-            
-            // 底部操作栏（删除 + 重新识别 + 黑底白字入库）
-            HStack(spacing: 10) {
-                Button(action: {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    queueManager.remove(byId: item.id)
-                }) {
-                    Text("删除")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(.red.opacity(0.85))
-                }
+            if !item.isPendingOrActive {
+                Divider()
                 
-                Spacer()
-                
-                if item.isPendingOrActive {
+                // 底部操作栏（删除 + 重新识别 + 黑底白字入库）
+                HStack(spacing: 10) {
                     Button(action: {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        workflowManager.showParsingOverlay = true
-                        dismiss()
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        LLMRecipeClient.shared.updateAuditLogStatus(taskId: item.id, status: "deleted")
+                        queueManager.remove(byId: item.id)
                     }) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sparkles")
-                            Text("查看解析动效")
-                        }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.accentColor)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.12))
-                        .clipShape(Capsule())
+                        Text("删除")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(.red.opacity(0.85))
                     }
-                } else {
+                    
+                    Spacer()
+                    
                     let isRetrying = workflowManager.retryingItemIds.contains(item.id)
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        LLMRecipeClient.shared.updateAuditLogStatus(taskId: item.id, status: "reprocessed")
                         AnalyticsManager.shared.track(eventName: "pending_reprocess_click", properties: [
                             "item_id": item.id,
                             "prev_status": item.status.rawValue,
@@ -639,24 +684,24 @@ public struct PendingRecipesSheetView: View {
                         .clipShape(Capsule())
                     }
                     .disabled(isRetrying)
-                }
-                
-                if !item.isPendingOrActive && !item.isNotFood && item.status != .failed {
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        selectedItemForImport = item
-                    }) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "folder.badge.plus")
-                            Text("入库")
+                    
+                    if !item.isNotFood && item.status != .failed {
+                        Button(action: {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            selectedItemForImport = item
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "folder.badge.plus")
+                                Text("入库")
+                            }
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Color.black)
+                            .clipShape(Capsule())
+                            .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
                         }
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .background(Color.black)
-                        .clipShape(Capsule())
-                        .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
                     }
                 }
             }
@@ -668,6 +713,7 @@ public struct PendingRecipesSheetView: View {
                 .shadow(color: Color.black.opacity(0.04), radius: 8, y: 3)
         )
         .clipped()
+        .transition(.asymmetric(insertion: .opacity, removal: .scale(scale: 0.90).combined(with: .opacity)))
     }
     
     // MARK: - Toggle Animation Helper
@@ -689,35 +735,41 @@ public struct PendingRecipesSheetView: View {
         return c
     }()
     
+    private var noImageGrayPlaceholder: some View {
+        ZStack {
+            Color(uiColor: .systemGray5)
+            Image(systemName: "photo")
+                .font(.system(size: 24, weight: .regular))
+                .foregroundColor(Color(uiColor: .systemGray3))
+        }
+    }
+
     @ViewBuilder
     private func coverImageView(for item: PendingRecipeItem, fitMode: Bool = false) -> some View {
-        let baseImg: Image = {
-            if let data = item.coverImageData {
-                let key = "\(item.id)_\(data.count)" as NSString
-                if let cached = Self.coverImageCache.object(forKey: key) {
-                    return Image(uiImage: cached)
-                }
-                if let uiImg = UIImage(data: data) {
-                    Self.coverImageCache.setObject(uiImg, forKey: key)
-                    return Image(uiImage: uiImg)
-                }
+        let resolvedImage: UIImage? = {
+            guard let data = item.coverImageData else { return nil }
+            let key = "\(item.id)_\(data.count)" as NSString
+            if let cached = Self.coverImageCache.object(forKey: key) {
+                return cached
             }
-            if item.title.contains("三文鱼") {
-                return Image("ing_salmon")
-            } else if item.title.contains("面") {
-                return Image("preset_05_cover")
-            } else {
-                return Image("preset_01_cover")
+            if let uiImg = UIImage(data: data) {
+                Self.coverImageCache.setObject(uiImg, forKey: key)
+                return uiImg
             }
+            return nil
         }()
-        if fitMode {
-            baseImg
-                .resizable()
-                .scaledToFit()
+        if let uiImg = resolvedImage {
+            if fitMode {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(uiImage: uiImg)
+                    .resizable()
+                    .scaledToFill()
+            }
         } else {
-            baseImg
-                .resizable()
-                .scaledToFill()
+            noImageGrayPlaceholder
         }
     }
     
@@ -773,32 +825,42 @@ public struct PendingRecipesSheetView: View {
 
     @ViewBuilder
     private func pendingIngredientGridTile(name: String, imageName: String, amount: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .center, spacing: 6) {
             IngredientThumbnailView(
                 name: name,
                 imageName: imageName,
                 cornerRadius: 14,
                 isSquareFill: true
             )
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .center, spacing: 2) {
                 Text(name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.primary)
                     .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                    .multilineTextAlignment(.center)
                 if !amount.isEmpty {
                     Text(amount)
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                        .multilineTextAlignment(.center)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
+    private static let seasoningPalette: [UInt] = [0x5C3A28, 0xE0A314, 0x5E8C31, 0x544E49]
+
     @ViewBuilder
-    private func seasoningBar(seasoning: PendingRecipeItem.RecipeSeasoningItem) -> some View {
+    private func seasoningBar(seasoning: PendingRecipeItem.RecipeSeasoningItem, index: Int) -> some View {
+        let hex = Self.seasoningPalette[index % Self.seasoningPalette.count]
+        let barColor = Color(
+            red: Double((hex >> 16) & 0xFF) / 255.0,
+            green: Double((hex >> 8) & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
+        )
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(seasoning.name)
@@ -818,7 +880,7 @@ public struct PendingRecipesSheetView: View {
                         .fill(Color(uiColor: .tertiarySystemGroupedBackground))
                     
                     Capsule()
-                        .fill(Color(red: 0.27, green: 0.20, blue: 0.16))
+                        .fill(barColor)
                         .frame(width: max(48, geo.size.width * CGFloat(min(1.0, max(0.15, seasoning.ratio)))))
                     
                     Text(seasoning.amount)
@@ -900,6 +962,7 @@ private struct CategorySelectionModal: View {
     let onCommit: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var dataManager = RecipeDataManager.shared
+    @State private var showAddCategorySheet: Bool = false
     
     var body: some View {
         NavigationStack {
@@ -910,22 +973,60 @@ private struct CategorySelectionModal: View {
                     .padding(.top, 10)
                 
                 List {
-                    ForEach(dataManager.categories) { cat in
+                    Section {
+                        ForEach(dataManager.categories) { cat in
+                            Button(action: {
+                                onCommit(cat.id)
+                                dismiss()
+                            }) {
+                                HStack(spacing: 14) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(Color(red: 0.95, green: 0.65, blue: 0.35).opacity(0.14))
+                                            .frame(width: 36, height: 36)
+                                        CategoryIconView(iconName: cat.iconName, size: 19)
+                                    }
+                                    
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cat.name)
+                                            .font(.system(size: 16, weight: .bold))
+                                            .foregroundColor(.primary)
+                                        Text("\(cat.count) 道菜品")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    
+                                    Spacer()
+                                    
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(Color(uiColor: .tertiaryLabel))
+                                }
+                                .padding(.vertical, 4)
+                            }
+                        }
+                    }
+                    
+                    Section {
                         Button(action: {
-                            onCommit(cat.id)
-                            dismiss()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showAddCategorySheet = true
                         }) {
                             HStack(spacing: 14) {
-                                Image(systemName: cat.iconName)
-                                    .font(.system(size: 18))
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 32)
-                                
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(cat.name)
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                                        .frame(width: 36, height: 36)
+                                    Image(systemName: "plus")
                                         .font(.system(size: 16, weight: .bold))
                                         .foregroundColor(.primary)
-                                    Text("\(cat.count) 道菜品 · \(cat.subtitle)")
+                                }
+                                
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("新建分类")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(.primary)
+                                    Text("创建新文件夹并直接存入该菜谱")
                                         .font(.system(size: 12))
                                         .foregroundColor(.secondary)
                                 }
@@ -950,6 +1051,25 @@ private struct CategorySelectionModal: View {
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("新建") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showAddCategorySheet = true
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .sheet(isPresented: $showAddCategorySheet) {
+                AddCategorySheet(
+                    dataManager: dataManager,
+                    onCreated: { newCategory in
+                        onCommit(newCategory.id)
+                        dismiss()
+                    },
+                    onDismiss: {
+                        showAddCategorySheet = false
+                    }
+                )
             }
         }
         .presentationDetents([.medium, .large])

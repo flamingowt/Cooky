@@ -301,29 +301,65 @@
     .breadcrumb-muted { color: var(--muted); font-weight: 500; }
     .content { max-width: 1320px; width: 100%; margin: 0 auto; padding: 22px 24px 44px; }
 
-    /* Subtabs inside App Workspace */
+    /* Subtabs inside App Workspace (2-Tier Grouped Navigation) */
+    .subtabs-wrap {
+      margin-bottom: 18px;
+    }
     .subtabs {
       display: flex;
-      gap: 4px;
-      flex-wrap: wrap;
-      margin-bottom: 20px;
+      gap: 6px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
       border-bottom: 1px solid var(--border);
     }
     .subtabs button {
       background: transparent;
       color: var(--muted);
-      padding: 10px 14px;
+      padding: 10px 16px;
       border-radius: 8px 8px 0 0;
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 600;
       border: none;
       border-bottom: 2px solid transparent;
       margin-bottom: -1px;
+      white-space: nowrap;
     }
     .subtabs button:hover { color: var(--text); background: var(--accent-soft); }
     .subtabs button.active {
       color: var(--brand);
       background: transparent;
+      border-bottom-color: var(--brand);
+    }
+    .subtabs-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+    }
+    .subtabs-pills button {
+      background: var(--card);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .subtabs-pills button:hover {
+      color: var(--text);
+      border-color: var(--brand);
+    }
+    .subtabs-pills button.active {
+      background: var(--brand);
+      color: #fff;
+      border-color: var(--brand);
+      box-shadow: 0 2px 8px rgba(79, 70, 229, 0.22);
+    }
+    .subtabs-pills button.active .badge {
+      background: rgba(255, 255, 255, 0.22);
+      color: #fff;
+    }
       border-bottom-color: var(--brand);
     }
 
@@ -527,6 +563,187 @@
       .grid-4, .grid-3 { grid-template-columns: 1fr; }
       .breadcrumb { font-size: 13px; }
     }
+    .th-filter-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .th-filter-select {
+      appearance: none;
+      -webkit-appearance: none;
+      border: 1px solid transparent;
+      background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath fill='%2364748b' d='M2.5 4.25L6 7.75l3.5-3.5' stroke='%2364748b' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 6px center;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 20px 3px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      height: auto;
+      width: auto;
+      max-width: 120px;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .th-filter-select:hover {
+      background-color: #f1f5f9;
+      color: var(--text);
+      border-color: #e2e8f0;
+    }
+    .th-filter-select.active {
+      background-color: #eef2ff;
+      color: #4f46e5;
+      border-color: #c7d2fe;
+    }
+    .table-nowrap td,
+    .table-nowrap th {
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    .table-nowrap .badge,
+    .table-nowrap button {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .recipe-preview-trigger {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #fafaf9;
+      cursor: pointer;
+      max-width: 176px;
+      text-align: left;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .recipe-preview-trigger:hover {
+      border-color: var(--primary);
+      background: #fff;
+      transform: scale(1.03);
+      box-shadow: 0 4px 12px rgba(79, 70, 229, 0.12);
+    }
+    .recipe-preview-trigger .rpt-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 154px;
+    }
+    .recipe-preview-trigger .rpt-meta {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .recipe-hover-popover {
+      position: fixed;
+      z-index: 9999;
+      width: 440px;
+      max-width: calc(100vw - 24px);
+      max-height: 78vh;
+      overflow-y: auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 18px;
+      box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.04);
+      padding: 18px 20px;
+      transform-origin: top left;
+      animation: rhpZoomIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes rhpZoomIn {
+      from { opacity: 0; transform: scale(0.92); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .rhp-head {
+      padding-bottom: 12px;
+      border-bottom: 1px solid #f1f5f9;
+      margin-bottom: 12px;
+    }
+    .rhp-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 4px;
+    }
+    .rhp-sub {
+      font-size: 12.5px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+    .rhp-metrics {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .rhp-chip {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      color: #334155;
+    }
+    .rhp-sec-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #475569;
+      margin: 12px 0 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .rhp-ing-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .rhp-ing-pill {
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      color: #1e293b;
+    }
+    .rhp-ing-pill.main { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+    .rhp-ing-pill.aux { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+    .rhp-ing-pill.sea { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+    .rhp-step {
+      display: flex;
+      gap: 10px;
+      padding: 7px 9px;
+      border-radius: 10px;
+      background: #f8fafc;
+      margin-bottom: 6px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #1e293b;
+    }
+    .rhp-step-num {
+      font-weight: 700;
+      font-size: 11.5px;
+      color: #4f46e5;
+      background: #eef2ff;
+      border-radius: 6px;
+      padding: 1px 6px;
+      height: fit-content;
+      flex-shrink: 0;
+    }
+    .rhp-notes {
+      margin: 6px 0 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: #475569;
+      line-height: 1.6;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .spinning { animation: spin .75s linear infinite; }
   </style>
 </head>
 <body>
@@ -658,7 +875,7 @@
             <option value="nas">绿联 NAS 历史库</option>
           </select>
           <button id="syncNowBtn" class="secondary sm hidden" onclick="syncNow()">立即同步</button>
-          <button class="secondary sm" onclick="refreshCurrentView()">
+          <button class="secondary sm" onclick="refreshCurrentView(this)">
             <svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <span>刷新</span>
           </button>
@@ -845,7 +1062,7 @@
           <div class="card" style="margin-bottom:20px">
             <div class="section-title">
               <span>活跃与历史告警记录</span>
-              <button class="secondary sm" onclick="loadGlobalMonitor()">刷新告警</button>
+              <button class="secondary sm" onclick="runRefreshBtn(this, loadGlobalMonitor)">刷新告警</button>
             </div>
             <div class="section-hint">当 CPU/内存/磁盘超阈值、5xx 激增或解析失败率异常时自动生成，并可通过 Webhook 推送到群机器人。</div>
             <div class="table-wrap">
@@ -908,7 +1125,7 @@
           <div class="card">
             <div class="section-title">
               <span>成员账号列表</span>
-              <button class="secondary sm" onclick="loadUsersPage()">刷新列表</button>
+              <button class="secondary sm" onclick="runRefreshBtn(this, loadUsersPage)">刷新列表</button>
             </div>
             <div class="table-wrap">
               <table>
@@ -923,7 +1140,10 @@
         <!-- VIEW 4: 单应用专属工作台                                    -->
         <!-- ========================================================== -->
         <section id="view-app-workspace" class="hidden">
-          <div id="appSubtabs" class="subtabs"></div>
+          <div class="subtabs-wrap">
+            <div id="appSubtabs" class="subtabs"></div>
+            <div id="appSubtabPills" class="subtabs-pills hidden"></div>
+          </div>
 
           <!-- Subtab 1: App Overview -->
           <div id="apptab-overview">
@@ -1001,6 +1221,8 @@
                     <option value="parse_start">parse_start (开始解析)</option>
                     <option value="parse_result">parse_result (解析结果)</option>
                     <option value="parse_non_food">parse_non_food (非美食)</option>
+                    <option value="parse_not_link">parse_not_link (解析非链接)</option>
+                    <option value="parse_link_unreachable">parse_link_unreachable (链接错误/打不开)</option>
                     <option value="pending_reprocess_click">pending_reprocess_click (重新识别)</option>
                     <option value="pending_commit">pending_commit (分类入库)</option>
                     <option value="dish_view">dish_view (查看菜谱)</option>
@@ -1013,7 +1235,7 @@
                     <option value="vip_purchase_result">vip_purchase_result (购买结果)</option>
                     <option value="ingredient_unmatched">ingredient_unmatched (缺失食材)</option>
                   </select>
-                  <button class="secondary sm" onclick="loadAppRecentEvents()">刷新流水</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadAppRecentEvents)">刷新流水</button>
                 </div>
               </div>
               <div class="table-wrap">
@@ -1046,7 +1268,7 @@
               <div class="section-title">Prompt 各版本 AI 解析质量对比</div>
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th>Prompt 版本</th><th>解析数</th><th>成功率</th><th>非美食误判</th><th>人工重识次数</th><th>平均耗时</th></tr></thead>
+                  <thead><tr><th>Prompt 版本</th><th>解析数</th><th>成功率</th><th>非美食识别</th><th>非链接拦截</th><th>链接错误/打不开</th><th>重新识别</th><th>平均耗时</th></tr></thead>
                   <tbody id="promptQualityBody"></tbody>
                 </table>
               </div>
@@ -1063,39 +1285,121 @@
             </div>
 
             <div class="card" style="margin-bottom:20px">
-              <div class="section-title">
+              <div class="section-title" style="flex-wrap:wrap;gap:10px">
                 <span>URL 归一化菜谱缓存库（人工修正后全局复用）</span>
-                <div class="row">
-                  <input id="cacheSearch" style="width:200px;height:34px" placeholder="搜菜名 / url_key / 文案..." onkeydown="if(event.key==='Enter')loadRecipeCache()" />
-                  <select id="cachePlatform" style="width:120px" onchange="loadRecipeCache()">
-                    <option value="all">全部平台</option>
-                    <option value="xhs">小红书</option>
-                    <option value="douyin">抖音</option>
-                    <option value="bilibili">B站</option>
-                    <option value="web">通用网页</option>
-                  </select>
-                  <button class="secondary sm" onclick="loadRecipeCache()">查询</button>
+                <div class="row" style="gap:8px">
+                  <input id="cacheSearch" style="width:220px;height:34px" placeholder="搜菜名 / url_key / 链接..." onkeydown="if(event.key==='Enter')loadRecipeCache()" />
+                  <button class="secondary sm" onclick="resetCacheFilters()">重置</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadRecipeCache)">刷新</button>
                 </div>
               </div>
               <div class="table-wrap">
-                <table>
-                  <thead><tr><th>菜名</th><th>归一化 Key</th><th>平台</th><th>Prompt</th><th>命中复用</th><th>状态</th><th>操作</th></tr></thead>
+                <table class="table-nowrap">
+                  <thead>
+                    <tr>
+                      <th>
+                        <select id="cacheDays" class="th-filter-select" onchange="syncThSelectActive(this);loadRecipeCache()">
+                          <option value="0">上报时间</option>
+                          <option value="1">近24小时</option>
+                          <option value="7">近7天</option>
+                          <option value="30">近30天</option>
+                        </select>
+                      </th>
+                      <th>菜名</th>
+                      <th>预览</th>
+                      <th>归一化 Key</th>
+                      <th>
+                        <select id="cachePlatform" class="th-filter-select" onchange="syncThSelectActive(this);loadRecipeCache()">
+                          <option value="all">平台</option>
+                          <option value="xhs">小红书</option>
+                          <option value="dy">抖音</option>
+                          <option value="bili">B站</option>
+                          <option value="xcf">下厨房</option>
+                          <option value="web">通用网页</option>
+                        </select>
+                      </th>
+                      <th>Prompt</th>
+                      <th>命中复用</th>
+                      <th>
+                        <select id="cacheManual" class="th-filter-select" onchange="syncThSelectActive(this);loadRecipeCache()">
+                          <option value="all">状态</option>
+                          <option value="1">人工锁定</option>
+                          <option value="0">自动缓存</option>
+                        </select>
+                      </th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
                   <tbody id="recipeCacheBody"></tbody>
                 </table>
               </div>
             </div>
 
             <div class="card">
-              <div class="section-title">
+              <div class="section-title" style="flex-wrap:wrap;gap:10px">
                 <span>大模型请求输入 / 输出审计日志</span>
-                <div class="row">
-                  <input id="llmLogSearch" style="width:200px;height:34px" placeholder="搜 url_key / 文案 / 菜名..." onkeydown="if(event.key==='Enter')loadLlmLogs()" />
-                  <button class="secondary sm" onclick="loadLlmLogs()">刷新日志</button>
+                <div class="row" style="gap:8px">
+                  <input id="llmLogSearch" style="width:220px;height:34px" placeholder="搜 content_id / 链接 / 菜名..." onkeydown="if(event.key==='Enter')loadLlmLogs()" />
+                  <button class="secondary sm" onclick="resetLlmLogFilters()">重置筛选</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadLlmLogs)">刷新</button>
                 </div>
               </div>
               <div class="table-wrap">
-                <table>
-                  <thead><tr><th>时间</th><th>类型 / Key</th><th>来源</th><th>Prompt</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead>
+                <table class="table-nowrap">
+                  <thead>
+                    <tr>
+                      <th>
+                        <select id="llmLogDays" class="th-filter-select" onchange="syncThSelectActive(this);loadLlmLogs()">
+                          <option value="0">上报时间</option>
+                          <option value="1">近24小时</option>
+                          <option value="7">近7天</option>
+                          <option value="30">近30天</option>
+                        </select>
+                      </th>
+                      <th>
+                        <select id="llmLogInputType" class="th-filter-select" onchange="syncThSelectActive(this);loadLlmLogs()">
+                          <option value="all">输入类型</option>
+                          <option value="link">链接</option>
+                          <option value="image">图片</option>
+                          <option value="camera">拍照</option>
+                          <option value="video">视频</option>
+                        </select>
+                      </th>
+                      <th>
+                        <select id="llmLogLinkSource" class="th-filter-select" onchange="syncThSelectActive(this);loadLlmLogs()">
+                          <option value="all">链接来源</option>
+                          <option value="xhs">xhs</option>
+                          <option value="dy">dy</option>
+                          <option value="bili">bili</option>
+                          <option value="xcf">xcf</option>
+                          <option value="web">web</option>
+                        </select>
+                      </th>
+                      <th>内容 ID</th>
+                      <th>原始输入</th>
+                      <th>
+                        <select id="llmLogStatus" class="th-filter-select" onchange="syncThSelectActive(this);loadLlmLogs()">
+                          <option value="all">状态</option>
+                          <option value="committed">已入库</option>
+                          <option value="uncommitted">未入库</option>
+                          <option value="reprocessed">重新识别</option>
+                          <option value="non_recipe">非食谱</option>
+                          <option value="deleted">已删除</option>
+                          <option value="failed">失败</option>
+                        </select>
+                      </th>
+                      <th>预览</th>
+                      <th>
+                        <select id="llmLogCacheHit" class="th-filter-select" onchange="syncThSelectActive(this);loadLlmLogs()">
+                          <option value="all">模型 / 缓存</option>
+                          <option value="1">命中缓存</option>
+                          <option value="0">大模型直出</option>
+                        </select>
+                      </th>
+                      <th>耗时</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
                   <tbody id="llmLogsBody"></tbody>
                 </table>
               </div>
@@ -1104,12 +1408,18 @@
 
           <!-- Cooky Subtab 4c: Stability & Performance APM -->
           <div id="apptab-cooky-monitor" class="hidden">
-            <div class="grid-4">
+            <div class="grid-4" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
               <div class="card">
                 <div class="kpi-label">无崩溃设备率 (Crash-Free)</div>
                 <div id="appMonCrashFree" class="kpi-val">-</div>
                 <div class="kpi-sub">近 24 小时稳定性</div>
                 <div class="kpi-hint"><b>含义：</b>未发生闪退/卡死的活跃设备占比（目标 ≥ 99.5%）。<b>异常后果：</b>低于 99% 说明有高频闪退 Bug，易造成用户流失。</div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">URL 菜谱缓存命中率</div>
+                <div id="appMonCacheRate" class="kpi-val" style="color:var(--green)">-</div>
+                <div id="appMonCacheSub" class="kpi-sub">-</div>
+                <div class="kpi-hint"><b>含义：</b>按笔记/视频 ID（如 xhs:note_id）命中 recipe_url_cache 的比例。<b>价值：</b>命中率越高，大模型 Token 费用越省且解析 0.1s 秒出。</div>
               </div>
               <div class="card">
                 <div class="kpi-label">链接抓取综合成功率</div>
@@ -1191,7 +1501,7 @@
             <div class="card">
               <div class="section-title">
                 <span>Bug / Crash / 链接失败 / 大模型报错聚合（按指纹归类）</span>
-                <button class="secondary sm" onclick="loadAppMonitor()">刷新</button>
+                <button class="secondary sm" onclick="runRefreshBtn(this, loadAppMonitor)">刷新</button>
               </div>
               <div class="section-hint">相同报错自动去重聚合，按影响设备数与次数排序，点击右侧可查看详细错误上下文与堆栈。</div>
               <div class="table-wrap">
@@ -1240,7 +1550,7 @@
                     <option value="last_seen">按最近活跃排序</option>
                   </select>
                   <input id="uaSearchInput" style="width:200px;height:34px" placeholder="搜设备ID / 省份 / 城市..." oninput="loadUserAnalytics()" />
-                  <button class="secondary sm" onclick="loadUserAnalytics()">刷新</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadUserAnalytics)">刷新</button>
                 </div>
               </div>
               <div class="table-wrap">
@@ -1329,7 +1639,8 @@
                   <div><label>LLM Endpoint</label><input id="cfgEndpoint" /></div>
                   <div><label>最大抽帧数（maxSamplingFrames）</label><input id="cfgFrames" type="number" /></div>
                   <div><label>更新备注</label><input id="cfgNote" placeholder="简述本次 Prompt / 链接规则调整点" /></div>
-                  <div><label>Prompt 模板（promptTemplate）</label><textarea id="cfgPrompt" rows="12"></textarea></div>
+                  <div><label>阶段一 · 多图版面预检 Prompt（stage1PromptTemplate，支持 {{IMAGE_COUNT}} 与 {{CONTEXT_SNIPPET}}）</label><textarea id="cfgStage1Prompt" rows="10"></textarea></div>
+                  <div><label>阶段二 · 主菜谱解析 Prompt 模板（promptTemplate）</label><textarea id="cfgPrompt" rows="12"></textarea></div>
                   <div><label>链接解析规则（link_parsing_rules JSON）</label><textarea id="cfgLinkRules" rows="10"></textarea></div>
                   <button onclick="publishConfig()">保存并立即设为线上生效版本</button>
                 </div>
@@ -1342,6 +1653,79 @@
                     <tbody id="configHistoryBody"></tbody>
                   </table>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Cooky Subtab 6.5: LLM Accounts & API Key Management (super_admin only) -->
+          <div id="apptab-cooky-llm-accounts" class="hidden">
+            <div class="kpi-grid" style="margin-bottom:16px">
+              <div class="card kpi-card">
+                <div class="kpi-label">当前线上主用账号</div>
+                <div class="kpi-value" id="llmAccKpiActive" style="font-size:18px">-</div>
+                <div class="kpi-sub" id="llmAccKpiModel">模型：-</div>
+              </div>
+              <div class="card kpi-card">
+                <div class="kpi-label">可用备用账号</div>
+                <div class="kpi-value" id="llmAccKpiBackups">0</div>
+                <div class="kpi-sub">主账号异常/限流时按优先级自动故障切换</div>
+              </div>
+              <div class="card kpi-card">
+                <div class="kpi-label">今日代理总调用</div>
+                <div class="kpi-value" id="llmAccKpiToday">0</div>
+                <div class="kpi-sub" id="llmAccKpiTotal">累计：0 次</div>
+              </div>
+              <div class="card kpi-card">
+                <div class="kpi-label">免费请求（今日 / 累计）</div>
+                <div class="kpi-value" id="llmAccKpiFreeToday">0</div>
+                <div class="kpi-sub" id="llmAccKpiFreeTotal">累计免费：0 次</div>
+              </div>
+              <div class="card kpi-card">
+                <div class="kpi-label">付费请求（今日 / 累计）</div>
+                <div class="kpi-value" id="llmAccKpiPaidToday">0</div>
+                <div class="kpi-sub" id="llmAccKpiPaidTotal">累计付费：0 次（占比 0%）</div>
+              </div>
+              <div class="card kpi-card">
+                <div class="kpi-label">累计失败 / 异常率</div>
+                <div class="kpi-value" id="llmAccKpiErrors">0</div>
+                <div class="kpi-sub" id="llmAccKpiErrorRate">异常率：0%</div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:16px;padding:14px 18px;background:#f8fafc;border:1px solid #e2e8f0">
+              <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:12px">
+                <div style="font-size:12.5px;color:#475569;line-height:1.6">
+                  <strong>🔐 安全与热切换机制：</strong>所有大模型 API Key 仅存储在 ECS 服务端，前端与 App 端永不下发明文（页面仅展示脱敏掩码）。支持零停机热切换主用账号、更换轮换 Key、配置每日调用上限及主备自动容灾。
+                </div>
+                <div class="row" style="gap:8px">
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadLlmAccounts)">🔄 刷新状态</button>
+                  <button class="sm" onclick="openLlmAccountModal()">➕ 新增模型账号</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-title">
+                <span>大模型账号与密钥池</span>
+                <span style="font-size:12px;color:var(--muted)" id="llmAccEnvNote"></span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>账号名称 / 厂商</th>
+                      <th>模型 &amp; Endpoint</th>
+                      <th>API Key（脱敏）</th>
+                      <th>状态 / 优先级</th>
+                      <th>今日 / 累计 / 限额</th>
+                      <th>最近状态</th>
+                      <th style="width:260px">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="llmAccountsBody">
+                    <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:24px">加载中...</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -1373,7 +1757,9 @@
                   <button id="ingSubBtn-manage" class="secondary sm" onclick="switchIngSubView('manage')">➕ 新增食材 / 别名 / 版本</button>
                   <button id="ingSubBtn-audit" class="secondary sm" onclick="switchIngSubView('audit')">📜 操作审计日志</button>
                 </div>
-                <div class="row" style="gap:8px">
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <span id="ckSyncSummary" style="font-size:12px;color:var(--muted)">CloudKit (Dev): 加载中...</span>
+                  <button id="btnCloudKitSync" class="secondary sm" onclick="triggerCloudKitSync()">☁️ 一键同步到 CloudKit</button>
                   <button class="secondary sm" onclick="openPreviewWhitelistModal()">📱 灰度测试机</button>
                 </div>
               </div>
@@ -1395,7 +1781,7 @@
                 </div>
                 <div class="table-wrap">
                   <table>
-                    <thead><tr><th style="width:68px">图片</th><th>主名</th><th>分类</th><th>图标名</th><th>别名</th><th>来源</th><th>操作</th></tr></thead>
+                    <thead><tr><th style="width:68px">图片</th><th>主名</th><th>分类</th><th>图标名</th><th>别名</th><th>来源</th><th>上报时间</th><th>操作</th></tr></thead>
                     <tbody id="ingredientsBody"></tbody>
                   </table>
                 </div>
@@ -1424,7 +1810,7 @@
                     </select>
                     <input id="missingDateFilter" type="date" style="width:150px;height:34px" onchange="onMissingDateChange()" title="按具体日期筛选当天新增缺失食材" />
                     <button class="secondary sm" onclick="resetMissingDateFilter()">重置日期</button>
-                    <button class="secondary sm" onclick="loadMissing()">刷新</button>
+                    <button class="secondary sm" onclick="runRefreshBtn(this, loadMissing)">刷新</button>
                     <button class="sm" onclick="openBatchGridModal()">⚡ 批量九宫格补图 (Top 9)</button>
                   </div>
                 </div>
@@ -1499,7 +1885,7 @@
               <div class="card">
                 <div class="section-title">
                   <span>📜 运营操作审计日志（仅超级管理员可见，全链路留痕）</span>
-                  <button class="secondary sm" onclick="loadAuditLogs()">刷新日志</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadAuditLogs)">刷新日志</button>
                 </div>
                 <div class="table-wrap">
                   <table>
@@ -1553,6 +1939,73 @@
               </div>
             </div>
           </div>
+
+          <!-- Subtab: Push Notification Analytics -->
+          <div id="apptab-cooky-push" class="hidden">
+            <div class="row" style="justify-content:space-between;margin-bottom:14px">
+              <div style="font-size:13px;color:var(--muted)">追踪本地智能推送的权限同意率、各场景打开率（CTR）与点击后 2 小时内下厨转化率</div>
+              <select id="pushDaysFilter" style="width:128px" onchange="loadPushAnalytics()">
+                <option value="7">近 7 天</option>
+                <option value="14" selected>近 14 天</option>
+                <option value="30">近 30 天</option>
+                <option value="90">近 90 天</option>
+              </select>
+            </div>
+            <div class="grid-4" id="pushKpiGrid" style="margin-bottom:16px"></div>
+            <div class="grid-2" style="margin-bottom:16px">
+              <div class="card">
+                <div class="section-title">各推送场景打开率与转化率</div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>推送场景</th>
+                        <th>排程数</th>
+                        <th>点击打开</th>
+                        <th>打开率</th>
+                        <th>2h 转化</th>
+                        <th>转化率</th>
+                      </tr>
+                    </thead>
+                    <tbody id="pushByTypeBody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="card">
+                <div class="section-title">每日推送效果趋势</div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>日期 (北京)</th>
+                        <th>排程数</th>
+                        <th>点击打开</th>
+                        <th>2h 转化</th>
+                      </tr>
+                    </thead>
+                    <tbody id="pushDailyBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="section-title">最近推送事件明细（Top 50）</div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>时间 (北京)</th>
+                      <th>事件类型</th>
+                      <th>推送场景</th>
+                      <th>关联菜谱 / 来源</th>
+                      <th>设备</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pushRecentBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
     </div>
@@ -1583,6 +2036,7 @@
       app: `<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 12h6"/><path d="M12 9v6"/></svg>`,
       table: `<svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>`,
       feedback: `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
+      bell: `<svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
     };
 
     let SOURCE_MODE = localStorage.getItem("cooky_source_mode") || "current";
@@ -1611,6 +2065,19 @@
       return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
+    function fmtTime(ts) {
+      if (!ts) return "-";
+      let s = String(ts).trim();
+      if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+        s = s.replace(" ", "T") + "Z";
+      }
+      const d = new Date(s);
+      if (isNaN(d.getTime())) return String(ts);
+      const bj = new Date(d.getTime() + 8 * 3600 * 1000);
+      const p = (n) => String(n).padStart(2, "0");
+      return `${bj.getUTCFullYear()}-${p(bj.getUTCMonth() + 1)}-${p(bj.getUTCDate())} ${p(bj.getUTCHours())}:${p(bj.getUTCMinutes())}:${p(bj.getUTCSeconds())}`;
+    }
+
     function getApiBase() {
       if (SOURCE_MODE === "cloud" && CLOUD_URL) return CLOUD_URL.replace(/\/+$/, "");
       if (SOURCE_MODE === "nas" && NAS_URL) return NAS_URL.replace(/\/+$/, "");
@@ -1619,11 +2086,15 @@
     function tokenKey() { return `cooky_admin_token_${SOURCE_MODE}`; }
     let TOKEN = localStorage.getItem(tokenKey()) || "";
 
+    let TOAST_SEQ = 0;
+    let TOAST_TIMER = null;
     function toast(msg) {
+      TOAST_SEQ++;
       const el = document.getElementById("toast");
       el.textContent = msg;
       el.classList.remove("hidden");
-      setTimeout(() => el.classList.add("hidden"), 2600);
+      clearTimeout(TOAST_TIMER);
+      TOAST_TIMER = setTimeout(() => el.classList.add("hidden"), 2600);
     }
 
     async function api(url, opts = {}) {
@@ -1633,7 +2104,7 @@
         headers["Content-Type"] = "application/json";
         opts.body = JSON.stringify(opts.body);
       }
-      const res = await fetch(`${getApiBase()}${url}`, { ...opts, headers });
+      const res = await fetch(`${getApiBase()}${url}`, { cache: "no-store", ...opts, headers });
       if (res.status === 401) {
         TOKEN = "";
         localStorage.removeItem(tokenKey());
@@ -1697,15 +2168,20 @@
     }
 
     async function syncNow() {
-      try {
-        const res = await api("/admin/api/sync/now", { method: "POST" });
-        if (res.ok) {
-          toast(`同步完成：新增 ${res.importedEvents || 0} 条埋点，更新 ${res.syncedConfigs || 0} 条配置`);
-          refreshCurrentView();
-        } else {
-          toast(res.error || "同步跳过");
-        }
-      } catch (e) { toast("同步失败：" + e.message); }
+      openAdminPasswordModal({
+        title: "确认执行手动数据同步",
+        description: "此操作将立即从远端拉取最新埋点与配置数据，仅限超级管理员验证密码后执行。",
+        confirmLabel: "验证并立即同步",
+        onConfirm: async (admin_password) => {
+          const res = await api("/admin/api/sync/now", { method: "POST", body: { admin_password } });
+          if (res.ok) {
+            toast(`同步完成：新增 ${res.importedEvents || 0} 条埋点，更新 ${res.syncedConfigs || 0} 条配置`);
+            refreshCurrentView();
+          } else {
+            toast(res.error || "同步跳过");
+          }
+        },
+      });
     }
 
     function switchDataSource() {
@@ -1864,34 +2340,129 @@
       return REGISTERED_APPS.find((a) => a.app_id === CURRENT_APP_ID) || { app_id: CURRENT_APP_ID, name: CURRENT_APP_ID, platform: "iOS" };
     }
 
-    function renderAppSubtabs() {
+    const LAST_TAB_BY_GROUP = {};
+
+    function getAppTabGroups() {
       const isCooky = CURRENT_APP_ID === "cooky";
-      const tabs = [
+      const analyticsItems = [
         { id: "overview", icon: ICONS.overview, label: "应用大盘" },
-        { id: "user-analytics", icon: ICONS.behavior, label: "用户维度分析" },
+        { id: "user-analytics", icon: ICONS.behavior, label: "用户分析" },
         { id: "behavior", icon: ICONS.behavior, label: "页面与商业化" },
-        { id: "events", icon: ICONS.events, label: "埋点流水" },
       ];
       if (isCooky) {
-        tabs.push(
-          { id: "cooky-monitor", icon: ICONS.missing, label: "稳定性与性能" },
-          { id: "cooky-ai", icon: ICONS.ai, label: "AI 解析质量" },
+        analyticsItems.push({ id: "cooky-push", icon: ICONS.bell, label: "推送效果" });
+      }
+      analyticsItems.push({ id: "events", icon: ICONS.events, label: "埋点流水" });
+
+      const groups = [
+        {
+          key: "analytics",
+          icon: ICONS.overview,
+          label: "数据分析",
+          badge: 0,
+          items: analyticsItems,
+        },
+      ];
+
+      if (isCooky) {
+        const aiItems = [];
+        if (canWriteOps()) {
+          aiItems.push({
+            id: "cooky-ingredients",
+            icon: ICONS.box,
+            label: "食材与缺失库",
+            badge: PENDING_MISSING_COUNT,
+          });
+        }
+        aiItems.push(
           { id: "cooky-cache", icon: ICONS.table, label: "AI 内容与缓存库" },
-          { id: "cooky-feedbacks", icon: ICONS.feedback, label: `用户反馈 ${OPEN_FEEDBACK_COUNT > 0 ? `<span class="badge amber">${OPEN_FEEDBACK_COUNT}</span>` : ""}` }
+          { id: "cooky-ai", icon: ICONS.ai, label: "AI 解析质量" }
         );
         if (canWriteOps()) {
-          tabs.push(
-            { id: "cooky-ingredients", icon: ICONS.box, label: `食材与缺失库 ${PENDING_MISSING_COUNT > 0 ? `<span class="badge amber">${PENDING_MISSING_COUNT}</span>` : ""}` },
-            { id: "cooky-configs", icon: ICONS.config, label: "Prompt 与配置" }
-          );
+          aiItems.push({ id: "cooky-configs", icon: ICONS.config, label: "Prompt 与配置" });
         }
+        if (isSuperAdmin()) {
+          aiItems.push({ id: "cooky-llm-accounts", icon: ICONS.config, label: "大模型账号管理" });
+        }
+
+        groups.push({
+          key: "ai",
+          icon: ICONS.ai,
+          label: "AI 与内容",
+          badge: canWriteOps() ? PENDING_MISSING_COUNT : 0,
+          items: aiItems,
+        });
+
+        groups.push({
+          key: "feedback",
+          icon: ICONS.feedback,
+          label: "用户反馈",
+          badge: OPEN_FEEDBACK_COUNT,
+          items: [
+            { id: "cooky-feedbacks", icon: ICONS.feedback, label: "用户反馈", badge: OPEN_FEEDBACK_COUNT },
+          ],
+        });
+      }
+
+      const sysItems = [];
+      if (isCooky) {
+        sysItems.push({ id: "cooky-monitor", icon: ICONS.missing, label: "稳定性与性能" });
       }
       if (isSuperAdmin()) {
-        tabs.push({ id: "app-db", icon: ICONS.table, label: "数据库调试台" });
+        sysItems.push({ id: "app-db", icon: ICONS.table, label: "数据库调试台" });
       }
-      document.getElementById("appSubtabs").innerHTML = tabs
-        .map((t) => `<button class="${CURRENT_APP_SUBTAB === t.id ? "active" : ""}" onclick="switchAppSubtab('${t.id}')">${t.icon}<span>${t.label}</span></button>`)
+      if (sysItems.length > 0) {
+        groups.push({
+          key: "system",
+          icon: ICONS.config,
+          label: "系统与监控",
+          badge: 0,
+          items: sysItems,
+        });
+      }
+      return groups;
+    }
+
+    function switchAppGroup(groupKey) {
+      const groups = getAppTabGroups();
+      const group = groups.find((g) => g.key === groupKey) || groups[0];
+      if (!group || !group.items.length) return;
+      const preferred = LAST_TAB_BY_GROUP[groupKey];
+      const targetTab = group.items.some((i) => i.id === preferred) ? preferred : group.items[0].id;
+      switchAppSubtab(targetTab);
+    }
+
+    function renderAppSubtabs() {
+      const isCooky = CURRENT_APP_ID === "cooky";
+      const groups = getAppTabGroups();
+      const activeGroup = groups.find((g) => g.items.some((i) => i.id === CURRENT_APP_SUBTAB)) || groups[0];
+      if (activeGroup) {
+        LAST_TAB_BY_GROUP[activeGroup.key] = CURRENT_APP_SUBTAB;
+      }
+
+      document.getElementById("appSubtabs").innerHTML = groups
+        .map((g) => {
+          const isActive = activeGroup && g.key === activeGroup.key;
+          const badgeHtml = g.badge > 0 ? `<span class="badge amber">${g.badge}</span>` : "";
+          return `<button class="${isActive ? "active" : ""}" onclick="switchAppGroup('${g.key}')">${g.icon}<span>${g.label}</span>${badgeHtml}</button>`;
+        })
         .join("");
+
+      const pillsEl = document.getElementById("appSubtabPills");
+      if (pillsEl) {
+        if (activeGroup && activeGroup.items.length > 1) {
+          pillsEl.classList.remove("hidden");
+          pillsEl.innerHTML = activeGroup.items
+            .map((t) => {
+              const badgeHtml = t.badge > 0 ? `<span class="badge amber">${t.badge}</span>` : "";
+              return `<button class="${CURRENT_APP_SUBTAB === t.id ? "active" : ""}" onclick="switchAppSubtab('${t.id}')">${t.icon}<span>${t.label}</span>${badgeHtml}</button>`;
+            })
+            .join("");
+        } else {
+          pillsEl.classList.add("hidden");
+          pillsEl.innerHTML = "";
+        }
+      }
 
       const metricSel = document.getElementById("appChartMetric");
       const baseOpts = [
@@ -1929,8 +2500,10 @@
         "cooky-monitor": "稳定性与性能监控",
         "cooky-ai": "AI 解析质量",
         "cooky-cache": "AI 内容与缓存库",
+        "cooky-push": "推送效果分析",
         "cooky-feedbacks": "用户反馈",
         "cooky-configs": "Prompt 与配置",
+        "cooky-llm-accounts": "大模型账号管理",
         "cooky-ingredients": "食材与缺失库",
         "app-db": "数据库调试台",
       };
@@ -1950,29 +2523,66 @@
 
       renderAppSubtabs();
 
-      if (tabId === "overview" || tabId === "behavior" || tabId === "cooky-ai") loadAppDashboard();
-      else if (tabId === "user-analytics") loadUserAnalytics();
-      else if (tabId === "cooky-monitor") loadAppMonitor();
-      else if (tabId === "cooky-cache") { loadRecipeCache(); loadLlmLogs(); }
-      else if (tabId === "cooky-feedbacks") loadFeedbacks();
-      else if (tabId === "events") loadAppRecentEvents();
-      else if (tabId === "cooky-configs") loadConfigs();
-      else if (tabId === "app-db") { DB_ACTIVE_TABLE = ""; loadDbTables(); }
+      if (tabId === "overview" || tabId === "behavior" || tabId === "cooky-ai") return loadAppDashboard();
+      else if (tabId === "user-analytics") return loadUserAnalytics();
+      else if (tabId === "cooky-monitor") return loadAppMonitor();
+      else if (tabId === "cooky-cache") return Promise.all([loadRecipeCache(), loadLlmLogs()]);
+      else if (tabId === "cooky-push") return loadPushAnalytics();
+      else if (tabId === "cooky-feedbacks") return loadFeedbacks();
+      else if (tabId === "events") return loadAppRecentEvents();
+      else if (tabId === "cooky-configs") return loadConfigs();
+      else if (tabId === "cooky-llm-accounts") return loadLlmAccounts();
+      else if (tabId === "app-db") { DB_ACTIVE_TABLE = ""; return loadDbTables(); }
       else if (tabId === "cooky-ingredients") {
         switchIngSubView(CURRENT_ING_SUBVIEW || "library", true);
-        loadIngredients();
-        loadMissing();
-        loadIngredientHistory();
+        return Promise.all([
+          loadIngredients(),
+          loadMissing(),
+          loadIngredientHistory(),
+          loadCloudKitStatus(),
+        ]);
       }
     }
 
-    function refreshCurrentView() {
-      if (CURRENT_VIEW === "company") loadCompanyDashboard();
-      else if (CURRENT_VIEW === "apps") loadAppsPage();
-      else if (CURRENT_VIEW === "monitor") loadGlobalMonitor();
-      else if (CURRENT_VIEW === "db") loadDbTables();
-      else if (CURRENT_VIEW === "users") loadUsersPage();
-      else switchAppSubtab(CURRENT_APP_SUBTAB);
+    async function runRefreshBtn(btn, fn) {
+      const isBtn = btn && typeof btn === "object" && "disabled" in btn;
+      const origHtml = isBtn ? btn.innerHTML : "";
+      if (isBtn) {
+        btn.disabled = true;
+        const svg = btn.querySelector("svg");
+        if (svg) svg.classList.add("spinning");
+        else btn.textContent = "刷新中...";
+      }
+      const toastBefore = TOAST_SEQ;
+      try {
+        await fn();
+        if (isBtn && TOAST_SEQ === toastBefore) toast("已刷新");
+      } catch (err) {
+        toast("刷新失败：" + (err?.message || err));
+      } finally {
+        if (isBtn) {
+          btn.innerHTML = origHtml;
+          btn.disabled = false;
+        }
+      }
+    }
+
+    async function refreshCurrentView(btn) {
+      return runRefreshBtn(btn, async () => {
+        if (CURRENT_VIEW === "company") await loadCompanyDashboard();
+        else if (CURRENT_VIEW === "apps") await loadAppsPage();
+        else if (CURRENT_VIEW === "monitor") await loadGlobalMonitor();
+        else if (CURRENT_VIEW === "db") {
+          await loadDbTables();
+          if (DB_ACTIVE_TABLE) await loadDbTableRows(DB_PAGE || 1);
+        }
+        else if (CURRENT_VIEW === "users") await loadUsersPage();
+        else if (CURRENT_VIEW === "app" && CURRENT_APP_SUBTAB === "app-db") {
+          await loadDbTables();
+          if (DB_ACTIVE_TABLE) await loadDbTableRows(DB_PAGE || 1);
+        }
+        else await switchAppSubtab(CURRENT_APP_SUBTAB);
+      });
     }
 
     // ============================================================
@@ -2279,6 +2889,12 @@
     async function loadAppMonitor() {
       const data = await api(`/admin/api/monitor/overview?hours=24&appId=${encodeURIComponent(CURRENT_APP_ID)}`);
       document.getElementById("appMonCrashFree").textContent = `${data.crashFreeRate ?? 100}%`;
+
+      const rc = data.recipeCacheStats || {};
+      const cacheRateEl = document.getElementById("appMonCacheRate");
+      const cacheSubEl = document.getElementById("appMonCacheSub");
+      if (cacheRateEl) cacheRateEl.textContent = `${rc.cacheHitRate ?? 0}%`;
+      if (cacheSubEl) cacheSubEl.textContent = `命中 ${rc.totalHits ?? 0} / 总查询 ${rc.totalLookups ?? 0} · 已缓存 ${rc.totalCached ?? 0} 条`;
 
       const links = data.linkMetrics || [];
       const linkTotal = links.reduce((a, b) => a + b.total, 0);
@@ -2716,7 +3332,51 @@
     function renderCompanyChart() { drawSvgChart("coTrendChart", CO_DAILY_TREND, document.getElementById("coChartMetric").value, CO_CHART_TYPE, "#4f46e5"); }
     function renderAppChart() { drawSvgChart("appTrendChart", APP_DAILY_TREND, document.getElementById("appChartMetric").value, APP_CHART_TYPE, "#4f46e5"); }
 
-    function renderBars(containerId, obj) {
+    const CORE_EVENT_META = {
+      page_view: { title: "页面浏览", desc: "用户进入任意页面时上报（PV）" },
+      page_leave: { title: "页面离开", desc: "离开页面并结算有效停留时长" },
+      app_open: { title: "应用启动", desc: "冷启动或从后台切回前台打开 App" },
+      app_background: { title: "切入后台", desc: "用户将 App 退至后台或锁屏" },
+      dish_view: { title: "浏览菜谱详情", desc: "展开并查看某道菜谱的完整食材与步骤" },
+      dish_card_click: { title: "点击菜品卡片", desc: "在首页分类网格或搜索结果中点击菜品" },
+      category_card_click: { title: "点击大类卡片", desc: "点击首页菜谱大类卡片进入分类列表" },
+      category_edit_action: { title: "分类编辑操作", desc: "长按编辑大类：新增、重命名、拖拽排序或删除" },
+      dish_edit_action: { title: "菜品编辑操作", desc: "修改菜谱信息、封面、食材、步骤或拖拽排序" },
+      ingredient_unmatched: { title: "未命中食材图", desc: "解析出的食材暂未匹配到图库，自动进入缺失治理库" },
+      pending_entry_click: { title: "打开待入库列表", desc: "点击首页右上角收件箱进入待入库队列" },
+      pending_commit: { title: "待入库一键入库", desc: "将 AI 解析完成的菜谱正式保存到首页大类" },
+      pending_reprocess_click: { title: "点击重新识别", desc: "在待入库中强制绕过缓存重新调用大模型解析" },
+      import_click: { title: "点击导入入口", desc: "点击首页 + 号选择链接、图文、视频或拍照导入" },
+      import_submit: { title: "提交导入任务", desc: "确认粘贴链接或选图后正式发起导入请求" },
+      parse_start: { title: "开始 AI 解析", desc: "菜谱 AI 解析工作流启动（含抓取与抽帧）" },
+      parse_result: { title: "AI 解析完成", desc: "解析结束并回传成功/失败状态及各阶段耗时" },
+      parse_non_food: { title: "非食物拦截", desc: "大模型识别为非美食内容并触发拦截卡" },
+      parse_not_link: { title: "解析非链接拦截", desc: "输入内容不是有效网页链接，前置拦截未调用大模型" },
+      parse_link_unreachable: { title: "解析链接错误/打不开", desc: "链接无法访问或已失效，前置拦截未调用大模型" },
+      cook_checkin: { title: "下厨日历打卡", desc: "在下厨日历中添加菜谱计划或拍照记录成品" },
+      dish_share_click: { title: "点击分享菜谱", desc: "在菜谱详情页打开分享卡片导出面板" },
+      dish_share_card_save: { title: "保存分享图到相册", desc: "导出 3:4 组图或朋友圈长图到本地相册" },
+      dish_share_card_system: { title: "系统面板直接分享", desc: "调用 iOS 系统分享直接转发至微信/AirDrop" },
+      profile_action: { title: "个人资料/设置操作", desc: "在设置页或个人资料页修改昵称、头像或账号操作" },
+      vip_exposure: { title: "VIP 页面曝光", desc: "用户打开私厨 VIP 会员介绍与权益页" },
+      vip_click: { title: "点击 VIP 入口", desc: "点击日历头部、额度拦截或设置页中的 VIP 引导" },
+      vip_plan_select: { title: "切换 VIP 套餐", desc: "在会员页点击切换年度/终身/月度方案" },
+      vip_purchase_result: { title: "VIP 购买结果", desc: "发起会员购买后的成功/取消/失败回调" },
+      restore_purchase: { title: "点击恢复购买", desc: "在会员页或设置页触发历史购买权益恢复" },
+      push_permission_result: { title: "推送权限结果", desc: "系统通知权限弹窗允许或拒绝结果" },
+      push_scheduled: { title: "本地推送排程", desc: "端侧成功排程一条下厨提醒或计时器通知" },
+      push_open: { title: "点击打开推送", desc: "用户点击系统通知横幅直接拉起 App" },
+      push_conversion: { title: "推送 2h 下厨转化", desc: "打开推送后 2 小时内完成浏览/做菜/打卡转化" },
+      widget_open: { title: "桌面小组件打开", desc: "通过 iOS 桌面小组件 Deep Link 进入 App" },
+      feedback_submit: { title: "提交意见反馈", desc: "用户在设置页提交文字与压缩截图反馈" },
+      open_feedback: { title: "打开意见反馈页", desc: "点击设置页「意见反馈」入口" },
+      open_trash: { title: "打开回收站", desc: "进入设置页回收站查看已删除的分类或菜品" },
+      trash_action: { title: "回收站恢复/清空", desc: "在回收站还原已删菜谱或彻底清除" },
+      check_update: { title: "点击检查更新", desc: "在设置页主动检查当前 App 版本" },
+      rate_app: { title: "点击给应用评分", desc: "在设置页触发 App Store 原生评分弹窗" },
+    };
+
+    function renderBars(containerId, obj, metaMap = null) {
       const el = document.getElementById(containerId);
       const entries = Object.entries(obj || {});
       if (entries.length === 0) {
@@ -2725,12 +3385,29 @@
       }
       const max = Math.max(...entries.map((e) => e[1]), 1);
       el.innerHTML = entries
-        .map(([k, v]) => `
-          <div class="bar-row">
-            <div style="width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(k)}</div>
-            <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
-            <div style="width:44px;text-align:right;font-weight:600">${v}</div>
-          </div>`)
+        .map(([k, v]) => {
+          const meta = metaMap ? metaMap[k] : null;
+          if (meta) {
+            return `
+              <div class="bar-row" style="align-items:center;padding:6px 0;border-bottom:1px dashed rgba(148,163,184,0.18)" title="${esc(meta.title)} (${esc(k)})：${esc(meta.desc)}">
+                <div style="width:230px;flex-shrink:0;padding-right:10px;line-height:1.35">
+                  <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap">
+                    <span style="font-weight:600;font-size:13px;color:var(--ink,#0f172a)">${esc(meta.title)}</span>
+                    <code style="font-size:11px;color:var(--muted);background:#f1f5f9;padding:1px 5px;border-radius:4px">${esc(k)}</code>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--muted);margin-top:2px;white-space:normal">${esc(meta.desc)}</div>
+                </div>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
+                <div style="width:48px;text-align:right;font-weight:600;flex-shrink:0">${v}</div>
+              </div>`;
+          }
+          return `
+            <div class="bar-row">
+              <div style="width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(k)}">${esc(k)}</div>
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / max) * 100)}%"></div></div>
+              <div style="width:44px;text-align:right;font-weight:600">${v}</div>
+            </div>`;
+        })
         .join("");
     }
 
@@ -3076,7 +3753,7 @@
 
       const evMap = {};
       for (const item of data.eventBreakdown || []) evMap[item.event_name] = item.count;
-      renderBars("appEventBars", evMap);
+      renderBars("appEventBars", evMap, CORE_EVENT_META);
 
       if (isCooky) {
         document.getElementById("appDailyHead").innerHTML = `<tr><th>日期</th><th>DAU</th><th>启动</th><th>解析</th><th>入库</th><th>打卡</th></tr>`;
@@ -3106,9 +3783,9 @@
         document.getElementById("promptQualityBody").innerHTML = (data.promptQualityStats || [])
           .map((p) => {
             const rate = p.total_parses > 0 ? Math.round((p.success_parses / p.total_parses) * 1000) / 10 : 0;
-            return `<tr><td><strong>${esc(p.prompt_version || "-")}</strong></td><td>${p.total_parses}</td><td>${rate}%</td><td>${p.non_food_count}</td><td>${p.reprocess_count}</td><td>${p.avg_duration_ms || 0}ms</td></tr>`;
+            return `<tr><td><strong>${esc(p.prompt_version || "-")}</strong></td><td>${p.total_parses}</td><td>${rate}%</td><td>${p.non_food_count || 0}</td><td>${p.not_link_count || 0}</td><td>${p.link_error_count || 0}</td><td>${p.reprocess_count || 0}</td><td>${p.avg_duration_ms || 0}ms</td></tr>`;
           })
-          .join("") || `<tr><td colspan="6" style="color:var(--muted)">暂无解析质量数据</td></tr>`;
+          .join("") || `<tr><td colspan="8" style="color:var(--muted)">暂无解析质量数据</td></tr>`;
 
         document.getElementById("linkDomainBody").innerHTML = (data.linkDomainStats || [])
           .map((d) => {
@@ -3142,10 +3819,49 @@
     let LAST_CACHE_ITEMS = [];
     let LAST_LLM_LOGS = [];
 
+    function syncThSelectActive(el) {
+      if (!el) return;
+      const isDefault = el.value === "all" || el.value === "0" || el.value === "";
+      el.classList.toggle("active", !isDefault);
+    }
+
+    function resetCacheFilters() {
+      const ids = [["cacheSearch", ""], ["cachePlatform", "all"], ["cacheManual", "all"], ["cacheDays", "0"]];
+      ids.forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.value = val;
+          if (el.classList.contains("th-filter-select")) syncThSelectActive(el);
+        }
+      });
+      loadRecipeCache();
+    }
+
+    function resetLlmLogFilters() {
+      const ids = [
+        ["llmLogSearch", ""],
+        ["llmLogInputType", "all"],
+        ["llmLogLinkSource", "all"],
+        ["llmLogStatus", "all"],
+        ["llmLogCacheHit", "all"],
+        ["llmLogDays", "0"],
+      ];
+      ids.forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.value = val;
+          if (el.classList.contains("th-filter-select")) syncThSelectActive(el);
+        }
+      });
+      loadLlmLogs();
+    }
+
     async function loadRecipeCache() {
       const q = document.getElementById("cacheSearch").value.trim();
       const platform = document.getElementById("cachePlatform").value;
-      const data = await api(`/admin/api/recipes/cache?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(platform)}`);
+      const manual = document.getElementById("cacheManual")?.value || "all";
+      const days = document.getElementById("cacheDays")?.value || "0";
+      const data = await api(`/admin/api/recipes/cache?q=${encodeURIComponent(q)}&platform=${encodeURIComponent(platform)}&manual=${encodeURIComponent(manual)}&days=${encodeURIComponent(days)}`);
       const st = data.stats || {};
       document.getElementById("cacheTotalVal").textContent = st.totalCached ?? 0;
       document.getElementById("cacheArchSub").textContent = `NAS 已归档媒体 ${st.archivedCount ?? 0} 道`;
@@ -3157,7 +3873,12 @@
       document.getElementById("recipeCacheBody").innerHTML = LAST_CACHE_ITEMS
         .map((c, idx) => `
           <tr>
-            <td><strong>${esc(c.dish_name || "未命名")}</strong><div style="font-size:11px;color:var(--muted)">${esc(c.updated_at)}</div></td>
+            <td style="white-space:nowrap;font-size:12px;color:var(--muted)">
+              <div>${esc(c.created_at || "-")}</div>
+              ${c.updated_at && c.updated_at !== c.created_at ? `<div style="font-size:11px;opacity:0.75">更新: ${esc(c.updated_at)}</div>` : ""}
+            </td>
+            <td><strong>${esc(c.dish_name || "未命名")}</strong></td>
+            <td>${buildRecipePreviewTriggerHtml("cache", idx, c.recipe_json, "uncommitted", "")}</td>
             <td style="font-family:monospace;font-size:12px">${esc(c.url_key)}</td>
             <td><span class="badge indigo">${esc(c.platform || "-")}</span></td>
             <td style="font-size:12px">${esc(c.prompt_version || "-")}</td>
@@ -3171,7 +3892,7 @@
               ${canWriteOps() ? `<button class="danger sm" onclick="deleteRecipeCache(${c.id})">删除</button>` : ""}
             </td>
           </tr>`)
-        .join("") || `<tr><td colspan="7" style="color:var(--muted)">暂无链接缓存记录</td></tr>`;
+        .join("") || `<tr><td colspan="9" style="color:var(--muted)">暂无符合条件的链接缓存记录</td></tr>`;
     }
 
     function openCacheDetailModal(idx) {
@@ -3218,22 +3939,72 @@
       loadRecipeCache();
     }
 
+    const LLM_INPUT_TYPE_LABELS = {
+      link: { label: "链接", cls: "indigo" },
+      image: { label: "图片", cls: "" },
+      camera: { label: "拍照", cls: "" },
+      video: { label: "视频", cls: "amber" },
+    };
+
+    const LLM_LOG_STATUS_LABELS = {
+      committed: { label: "已入库", cls: "green" },
+      uncommitted: { label: "未入库", cls: "indigo" },
+      reprocessed: { label: "重新识别", cls: "amber" },
+      non_recipe: { label: "非食谱", cls: "amber" },
+      deleted: { label: "已删除", cls: "" },
+      failed: { label: "失败", cls: "red" },
+      // 兼容旧值
+      completed: { label: "未入库", cls: "indigo" },
+      nonFood: { label: "非食谱", cls: "amber" },
+    };
+
     async function loadLlmLogs() {
-      const q = document.getElementById("llmLogSearch").value.trim();
-      const data = await api(`/admin/api/recipes/logs?limit=50&q=${encodeURIComponent(q)}`);
+      const q = document.getElementById("llmLogSearch")?.value.trim() || "";
+      const inputType = document.getElementById("llmLogInputType")?.value || "all";
+      const linkSource = document.getElementById("llmLogLinkSource")?.value || "all";
+      const status = document.getElementById("llmLogStatus")?.value || "all";
+      const cacheHit = document.getElementById("llmLogCacheHit")?.value || "all";
+      const days = document.getElementById("llmLogDays")?.value || "0";
+
+      const qs = new URLSearchParams({
+        limit: "100",
+        q,
+        inputType,
+        linkSource,
+        status,
+        cacheHit,
+        days,
+      });
+      const data = await api(`/admin/api/recipes/logs?${qs.toString()}`);
       LAST_LLM_LOGS = data.logs || [];
       document.getElementById("llmLogsBody").innerHTML = LAST_LLM_LOGS
-        .map((l, idx) => `
+        .map((l, idx) => {
+          const it = LLM_INPUT_TYPE_LABELS[l.input_type] || { label: l.input_type || l.kind || "-", cls: "" };
+          const st = LLM_LOG_STATUS_LABELS[l.status] || { label: l.status || "-", cls: "" };
+          const isLink = l.input_type === "link";
+          const inputCell = isLink && l.input
+            ? `<a href="${esc(l.input)}" target="_blank" rel="noopener" style="font-size:11.5px;color:var(--primary);display:inline-block;max-width:148px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle" title="${esc(l.input)}">${esc(l.input)}</a>`
+            : `<span style="font-size:11.5px;color:var(--muted)">—</span>`;
+          return `
           <tr>
-            <td style="white-space:nowrap;font-size:12px;color:var(--muted)">${esc(l.created_at)}</td>
-            <td><span class="badge">${esc(l.kind || "-")}</span> <span style="font-family:monospace;font-size:11.5px">${esc(l.url_key || "-")}</span></td>
-            <td>${l.cache_hit ? '<span class="badge green">命中缓存 (0 Token)</span>' : `<span class="badge indigo">${esc(l.model_name || "LLM")}</span>`}</td>
-            <td style="font-size:12px">${esc(l.prompt_version || "-")}</td>
-            <td>${l.status === "completed" ? '<span class="badge green">成功</span>' : l.status === "nonFood" ? '<span class="badge amber">非美食</span>' : '<span class="badge red">失败</span>'}</td>
+            <td style="font-size:12px;color:var(--muted)">${esc(l.created_at || "-")}</td>
+            <td><span class="badge ${it.cls}">${esc(it.label)}</span></td>
+            <td>${l.link_source ? `<span class="badge indigo">${esc(l.link_source)}</span>` : '<span style="color:var(--muted);font-size:12px">-</span>'}</td>
+            <td style="font-family:monospace;font-size:11.5px"><span style="display:inline-block;max-width:118px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle" title="${esc(l.content_id || l.url_key || "")}">${esc(l.content_id || "-")}</span></td>
+            <td>${inputCell}</td>
+            <td><span class="badge ${st.cls}">${esc(st.label)}</span></td>
+            <td>${buildRecipePreviewTriggerHtml("log", idx, l.output_json, l.status, l.error_message || "")}</td>
+            <td>
+              ${l.cache_hit
+                ? '<span class="badge green">命中缓存</span>'
+                : `<span class="badge" style="max-width:142px;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle" title="${esc(l.model_name || "LLM")}">${esc(l.model_name || "LLM")}</span>`}
+              <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(l.prompt_version || "-")}</div>
+            </td>
             <td style="font-size:12px">${l.duration_ms || 0} ms</td>
-            <td><button class="secondary sm" onclick="openLlmLogModal(${idx})">查看输入 / 输出</button></td>
-          </tr>`)
-        .join("") || `<tr><td colspan="7" style="color:var(--muted)">暂无大模型解析日志</td></tr>`;
+            <td><button class="secondary sm" onclick="openLlmLogModal(${idx})">详情</button></td>
+          </tr>`;
+        })
+        .join("") || `<tr><td colspan="10" style="color:var(--muted)">该筛选条件下暂无大模型解析日志</td></tr>`;
     }
 
     function openLlmLogModal(idx) {
@@ -3241,12 +4012,19 @@
       if (!l) return;
       let prettyOut = l.output_json || "";
       try { prettyOut = JSON.stringify(JSON.parse(prettyOut), null, 2); } catch (_) {}
-      document.getElementById("resolveModalTitle").textContent = `解析日志 #${l.id} (${l.cache_hit ? "命中缓存" : "大模型直出"})`;
+      const it = LLM_INPUT_TYPE_LABELS[l.input_type]?.label || l.input_type || "-";
+      const st = LLM_LOG_STATUS_LABELS[l.status]?.label || l.status || "-";
+      const isMediaOnly = l.input_type === "camera" || l.input_type === "image";
+      document.getElementById("resolveModalTitle").textContent = `解析日志 #${l.id} · ${it} · ${st}`;
       document.getElementById("resolveModalBody").innerHTML = `
         <div style="display:grid;gap:12px">
-          <div style="font-size:12px;color:var(--muted)">设备: <code>${esc((l.device_id || "-").slice(0, 12))}</code> · Key: <code>${esc(l.url_key || "-")}</code> · 耗时 ${l.duration_ms || 0}ms</div>
-          <div><label>输入 1：原帖标题与正文文案</label><textarea rows="4" readonly>${esc(l.input_context_text || "(无)")}</textarea></div>
-          <div><label>输入 2：端侧 OCR 文本 / 时间轴</label><textarea rows="4" readonly>${esc(l.input_ocr_text || "(无)")}</textarea></div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.7">
+            上报时间: <code>${esc(l.created_at || "-")}</code> · 输入类型: <code>${esc(l.input_type || "-")}</code> · 链接来源: <code>${esc(l.link_source || "-")}</code> · 内容ID: <code>${esc(l.content_id || "-")}</code> · 耗时 ${l.duration_ms || 0}ms
+          </div>
+          ${l.input ? `<div><label>原始链接 (input)</label><div style="padding:8px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;word-break:break-all;font-size:12.5px"><a href="${esc(l.input)}" target="_blank" rel="noopener">${esc(l.input)}</a></div></div>` : ""}
+          ${isMediaOnly ? `<div style="font-size:12.5px;color:var(--muted);padding:10px 12px;background:#f8fafc;border-radius:8px">🔒 隐私保护：拍照 / 图片类型仅记录结构化输出结果，不上报具体图片与原始输入内容。</div>` : `
+          <div><label>输入上下文（原帖标题与正文文案）</label><textarea rows="4" readonly>${esc(l.input_context_text || "(无)")}</textarea></div>
+          <div><label>端侧 OCR 文本 / 时间轴</label><textarea rows="3" readonly>${esc(l.input_ocr_text || "(无)")}</textarea></div>`}
           <div><label>输出：大模型结构化 JSON</label><textarea rows="10" readonly>${esc(prettyOut || l.error_message || "(空)")}</textarea></div>
         </div>`;
       document.getElementById("resolveModal").classList.remove("hidden");
@@ -3264,6 +4042,7 @@
         document.getElementById("cfgModel").value = active.llm_model_name;
         document.getElementById("cfgEndpoint").value = active.llm_endpoint;
         document.getElementById("cfgFrames").value = active.max_sampling_frames;
+        document.getElementById("cfgStage1Prompt").value = active.stage1_prompt_template || "";
         document.getElementById("cfgPrompt").value = active.prompt_template;
         try {
           document.getElementById("cfgLinkRules").value = JSON.stringify(JSON.parse(active.link_parsing_rules || "{}"), null, 2);
@@ -3297,6 +4076,7 @@
           llm_endpoint: document.getElementById("cfgEndpoint").value.trim(),
           max_sampling_frames: parseInt(document.getElementById("cfgFrames").value, 10) || 36,
           note: document.getElementById("cfgNote").value.trim(),
+          stage1_prompt_template: document.getElementById("cfgStage1Prompt").value,
           prompt_template: document.getElementById("cfgPrompt").value,
           link_parsing_rules: parsedLinkRules,
           activate: true,
@@ -3307,9 +4087,16 @@
     }
 
     async function activateConfig(id) {
-      await api(`/admin/api/configs/${id}/activate`, { method: "POST" });
-      toast("已回滚至选定版本");
-      loadConfigs();
+      openAdminPasswordModal({
+        title: "确认激活配置上线",
+        description: `将把配置 #${id} 设为全量线上生效版本，请输入超级管理员密码确认。`,
+        confirmLabel: "验证并激活上线",
+        onConfirm: async (admin_password) => {
+          await api(`/admin/api/configs/${id}/activate`, { method: "POST", body: { admin_password } });
+          toast("已切换至选定配置版本并上线");
+          loadConfigs();
+        },
+      });
     }
 
     let CURRENT_ING_SUBVIEW = "library";
@@ -3412,13 +4199,21 @@
 
     async function confirmPublishDrafts() {
       const note = document.getElementById("publishReleaseNote")?.value.trim() || "";
-      const res = await api("/admin/api/ingredients/publish", { method: "POST", body: { note } });
-      closeResolveModal();
-      toast(`🎉 正式发布成功！线上已更新至 v${res.ingredientsVersion}`);
-      loadDraftStatus();
-      loadIngredients();
-      loadIngredientHistory();
-      if (isSuperAdmin()) loadAuditLogs();
+      openAdminPasswordModal({
+        title: "确认正式发布全量食材库",
+        description: "此操作将把草稿箱变更推向全部线上用户（版本号 +1），请输入超级管理员密码确认。",
+        confirmLabel: "验证并正式发布",
+        onConfirm: async (admin_password) => {
+          const res = await api("/admin/api/ingredients/publish", { method: "POST", body: { note, admin_password } });
+          closeResolveModal();
+          toast(`🎉 正式发布成功！线上已更新至 v${res.ingredientsVersion}`);
+          loadDraftStatus();
+          loadIngredients();
+          loadIngredientHistory();
+          loadCloudKitStatus();
+          if (isSuperAdmin()) loadAuditLogs();
+        },
+      });
     }
 
     async function discardAllDrafts() {
@@ -3515,7 +4310,8 @@
             <td>${esc(i.category)}</td>
             <td style="font-family:monospace;font-size:12px">${esc(i.icon_name || "-")}</td>
             <td>${(i.aliases || []).map((a) => `<span class="badge" style="margin:2px">${esc(a.alias)}${a.publish_status === "draft" ? " (草稿)" : ""}${a.is_builtin || !isSuperAdmin() ? "" : ` <a href="#" onclick="delAlias(${a.id});return false;" style="color:var(--red);text-decoration:none">×</a>`}</span>`).join("")}</td>
-            <td>${i.is_builtin ? '<span class="badge">内置</span>' : `<span class="badge green">热更新</span>${(i.created_day_bj || i.created_at) ? `<div style="font-size:11px;color:var(--muted);margin-top:3px;white-space:nowrap">${esc(i.created_day_bj || String(i.created_at).slice(0, 10))}</div>` : ""}`}</td>
+            <td>${i.is_builtin ? '<span class="badge">内置</span>' : '<span class="badge green">热更新</span>'}</td>
+            <td style="font-size:12px;color:var(--muted);white-space:nowrap">${esc(i.created_at_bj || i.created_at || i.created_day_bj || "-")}</td>
             <td class="row">
               ${isSuperAdmin() ? `<button class="secondary sm" onclick="openEditIngredientModal(${i.id})">编辑</button>` : ""}
               ${!i.is_builtin && isSuperAdmin() ? `<button class="danger sm" onclick="delIngredient(${i.id})">删除</button>` : ""}
@@ -3653,11 +4449,18 @@
     }
 
     async function rollbackIngredients(version) {
-      if (!confirm(`确认将食材与别名库回滚到 v${version} 吗？客户端下次启动将同步回滚。`)) return;
-      const res = await api(`/admin/api/ingredients/rollback/${version}`, { method: "POST" });
-      toast(`已回滚并生成新版本 v${res.ingredientsVersion}`);
-      loadIngredients();
-      loadIngredientHistory();
+      openAdminPasswordModal({
+        title: `确认回滚食材库至 v${version}`,
+        description: `将把全量线上食材与别名库回滚到历史版本 v${version}，请输入超级管理员密码确认。`,
+        confirmLabel: "验证并回滚上线",
+        onConfirm: async (admin_password) => {
+          const res = await api(`/admin/api/ingredients/rollback/${version}`, { method: "POST", body: { admin_password } });
+          toast(`已回滚并生成新版本 v${res.ingredientsVersion}`);
+          loadIngredients();
+          loadIngredientHistory();
+          loadCloudKitStatus();
+        },
+      });
     }
 
     async function delAlias(id) {
@@ -3810,7 +4613,10 @@
         .map((m) => `
           <tr>
             <td><strong>${esc(m.raw_name)}</strong></td>
-            <td style="font-size:12px;color:var(--muted);white-space:nowrap">${esc(m.created_day || (m.created_at || "").slice(0, 10))}</td>
+            <td style="font-size:12px;color:var(--muted);white-space:nowrap">
+              <div>${esc(m.created_at_bj || m.created_at || m.created_day || "-")}</div>
+              ${m.last_seen_at && m.last_seen_at !== m.created_at ? `<div style="font-size:11px;opacity:0.75">最近: ${esc(m.last_seen_at)}</div>` : ""}
+            </td>
             <td>${esc(m.sample_dish_title || "-")}</td>
             <td><span class="badge indigo">${m.unique_device_count || 1} 人</span></td>
             <td><span class="badge amber">${m.report_count} 次</span></td>
@@ -4420,6 +5226,750 @@
       await api(`/admin/api/feedbacks/${id}`, { method: "DELETE" });
       toast(`已删除反馈 #${id}`);
       loadFeedbacks();
+    }
+
+    // ============================================================
+    // Push Notification Analytics Dashboard
+    // ============================================================
+    const PUSH_TYPE_LABELS = {
+      weekday_dinner: "工作日晚餐灵感",
+      weekend_kitchen: "周末厨房营业",
+      pending_wakeup: "收藏防吃灰唤醒",
+      monthly_recap: "下厨月度复盘",
+      cooking_timer: "烹饪计时器提醒",
+      test_push: "测试推送",
+    };
+
+    const PUSH_EVENT_LABELS = {
+      permission_result: { label: "权限授权结果", cls: "blue" },
+      scheduled: { label: "本地排程", cls: "" },
+      opened: { label: "点击打开", cls: "amber" },
+      converted: { label: "2h下厨转化", cls: "green" },
+    };
+
+    async function loadPushAnalytics() {
+      const days = document.getElementById("pushDaysFilter")?.value || "14";
+      const data = await api(`/admin/api/analytics/push?app_id=${encodeURIComponent(CURRENT_APP_ID || "cooky")}&days=${encodeURIComponent(days)}`);
+      const k = data.kpi || {};
+
+      document.getElementById("pushKpiGrid").innerHTML = `
+        <div class="kpi">
+          <div class="kpi-label">通知权限同意率</div>
+          <div class="kpi-val">${k.permissionRate || 0}%</div>
+          <div class="kpi-sub">同意 ${k.permissionGranted || 0} / 询问 ${k.permissionPrompts || 0}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">推送点击打开率 (CTR)</div>
+          <div class="kpi-val" style="color:var(--accent)">${k.openRate || 0}%</div>
+          <div class="kpi-sub">打开 ${k.totalOpened || 0} / 排程 ${k.totalScheduled || 0}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">打开后 2h 转化率</div>
+          <div class="kpi-val" style="color:var(--green)">${k.conversionRate || 0}%</div>
+          <div class="kpi-sub">转化 ${k.totalConverted || 0} 次（看菜/开做/打卡）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">平均点击响应延迟</div>
+          <div class="kpi-val">${k.avgDelayMinutes || 0}m</div>
+          <div class="kpi-sub">触发到用户点击的平均分钟数</div>
+        </div>
+      `;
+
+      const byType = data.byType || [];
+      document.getElementById("pushByTypeBody").innerHTML = byType.length
+        ? byType.map((r) => `
+            <tr>
+              <td><strong>${esc(PUSH_TYPE_LABELS[r.push_type] || r.push_type)}</strong></td>
+              <td>${r.scheduled}</td>
+              <td>${r.opened}</td>
+              <td><span class="badge blue">${r.open_rate}%</span></td>
+              <td>${r.converted}</td>
+              <td><span class="badge green">${r.conversion_rate}%</span></td>
+            </tr>
+          `).join("")
+        : `<tr><td colspan="6" class="empty">暂无推送场景统计数据</td></tr>`;
+
+      const daily = data.daily || [];
+      document.getElementById("pushDailyBody").innerHTML = daily.length
+        ? daily.map((d) => `
+            <tr>
+              <td>${esc(d.day)}</td>
+              <td>${d.scheduled || 0}</td>
+              <td>${d.opened || 0}</td>
+              <td>${d.converted || 0}</td>
+            </tr>
+          `).join("")
+        : `<tr><td colspan="4" class="empty">暂无每日趋势数据</td></tr>`;
+
+      const recent = data.recent || [];
+      document.getElementById("pushRecentBody").innerHTML = recent.length
+        ? recent.map((ev) => {
+            const meta = PUSH_EVENT_LABELS[ev.event_type] || { label: ev.event_type, cls: "" };
+            const detail = ev.event_type === "permission_result"
+              ? `${ev.granted ? "✅ 允许" : "❌ 拒绝"} · 来源：${esc(ev.trigger_source || "-")}`
+              : (ev.dish_name ? `菜谱：${esc(ev.dish_name)}` : (ev.conversion_action ? `行为：${esc(ev.conversion_action)}` : "-"));
+            return `
+              <tr>
+                <td style="font-size:12px;color:var(--muted);white-space:nowrap">${esc(ev.created_at_bj || ev.created_at)}</td>
+                <td><span class="badge ${meta.cls}">${meta.label}</span></td>
+                <td>${esc(PUSH_TYPE_LABELS[ev.push_type] || ev.push_type || "-")}</td>
+                <td style="font-size:12.5px">${detail}</td>
+                <td style="font-size:11.5px;color:var(--muted)">${esc((ev.device_id || "").slice(0, 8))}</td>
+              </tr>
+            `;
+          }).join("")
+        : `<tr><td colspan="5" class="empty">暂无推送事件记录</td></tr>`;
+    }
+
+    async function loadCloudKitStatus() {
+      const el = document.getElementById("ckSyncSummary");
+      const btn = document.getElementById("btnCloudKitSync");
+      if (!el) return;
+      try {
+        const s = await api("/admin/api/cloudkit/status");
+        const envLabel = s.env === "production" ? "Prod" : "Dev";
+        if (!s.configured) {
+          el.innerHTML = `<span class="badge amber">CloudKit (${envLabel}) 未配置私钥</span>`;
+        } else if (s.pendingCount > 0) {
+          el.innerHTML = `<span class="badge blue">CloudKit (${envLabel}) · 待传 ${s.pendingCount} 张 / 已传 ${s.syncedCount} 张 · 每日04:00自动同步</span>`;
+        } else {
+          el.innerHTML = `<span class="badge green">CloudKit (${envLabel}) · 已全部同步 (${s.syncedCount} 张) · 每日04:00自动同步</span>`;
+        }
+        if (btn) {
+          btn.textContent = `☁️ 一键同步到 CloudKit (${envLabel})`;
+          btn.classList.toggle("hidden", !isSuperAdmin());
+        }
+      } catch (_) {
+        el.textContent = "CloudKit 状态获取失败";
+      }
+    }
+
+    function openAdminPasswordModal({ title, description, confirmLabel = "确认执行", onConfirm }) {
+      if (!isSuperAdmin()) {
+        toast("❌ 仅超级管理员（super_admin）可执行此上线操作");
+        return;
+      }
+      const existing = document.getElementById("adminPwdConfirmModal");
+      if (existing) existing.remove();
+
+      const backdrop = document.createElement("div");
+      backdrop.id = "adminPwdConfirmModal";
+      backdrop.className = "modal-backdrop";
+      backdrop.style.zIndex = "9999";
+      backdrop.innerHTML = `
+        <div class="modal" style="max-width:420px">
+          <div class="section-title">
+            <span>🔐 ${esc(title)}</span>
+            <button class="secondary sm" onclick="document.getElementById('adminPwdConfirmModal')?.remove()">取消</button>
+          </div>
+          <p style="font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 14px">${esc(description)}</p>
+          <div style="margin-bottom:10px">
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:6px">超级管理员密码（${esc(CURRENT_USER?.username || "admin")}）</label>
+            <input id="adminPwdConfirmInput" type="password" placeholder="请输入当前管理员登录密码" style="width:100%" autocomplete="current-password" />
+          </div>
+          <div id="adminPwdConfirmErr" style="font-size:12px;color:var(--red);min-height:18px;margin-bottom:10px"></div>
+          <div class="row" style="justify-content:flex-end;gap:8px">
+            <button class="secondary" onclick="document.getElementById('adminPwdConfirmModal')?.remove()">取消</button>
+            <button id="adminPwdConfirmBtn">${esc(confirmLabel)}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(backdrop);
+
+      const inputEl = document.getElementById("adminPwdConfirmInput");
+      const errEl = document.getElementById("adminPwdConfirmErr");
+      const btnEl = document.getElementById("adminPwdConfirmBtn");
+      setTimeout(() => inputEl?.focus(), 40);
+
+      const submit = async () => {
+        const pwd = (inputEl?.value || "").trim();
+        if (!pwd) {
+          errEl.textContent = "请输入超级管理员密码";
+          inputEl?.focus();
+          return;
+        }
+        errEl.textContent = "";
+        btnEl.disabled = true;
+        const origText = btnEl.textContent;
+        btnEl.textContent = "验证并执行中...";
+        try {
+          await onConfirm(pwd);
+          backdrop.remove();
+        } catch (err) {
+          errEl.textContent = err?.message || "密码验证失败或执行异常";
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+          inputEl?.select();
+        }
+      };
+
+      btnEl.addEventListener("click", submit);
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submit();
+        if (e.key === "Escape") backdrop.remove();
+      });
+    }
+
+    async function triggerCloudKitSync() {
+      openAdminPasswordModal({
+        title: "确认手动同步至 CloudKit Public DB",
+        description: "此操作会将已发布且未上传的补充食材图片增量同步至 Apple CloudKit Public DB 供线上用户拉取，请输入超级管理员密码确认。",
+        confirmLabel: "验证并同步到 CloudKit",
+        onConfirm: async (admin_password) => {
+          const btn = document.getElementById("btnCloudKitSync");
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = "☁️ 正在上传到 CloudKit...";
+          }
+          try {
+            const res = await api("/admin/api/cloudkit/sync-ingredients", {
+              method: "POST",
+              body: { forceAll: false, admin_password },
+            });
+            toast(`☁️ CloudKit (${res.env}) 同步完成：新上传 ${res.uploaded} 张，跳过 ${res.skipped} 张${res.failed > 0 ? `，失败 ${res.failed} 张` : ""}`);
+          } finally {
+            if (btn) btn.disabled = false;
+            loadCloudKitStatus();
+          }
+        },
+      });
+    }
+
+    // ============================================================
+    // LLM Account & API Key Management (super_admin)
+    // ============================================================
+    let LLM_ACCOUNTS_CACHE = [];
+    const LLM_PROVIDER_META = {
+      volcengine: {
+        label: "火山方舟",
+        badge: "indigo",
+        endpoint: "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+        model: "doubao-seed-2-0-lite-260215",
+      },
+      dashscope: {
+        label: "阿里云百炼",
+        badge: "amber",
+        endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+        model: "qwen-vl-max-latest",
+      },
+      deepseek: {
+        label: "DeepSeek",
+        badge: "green",
+        endpoint: "https://api.deepseek.com/v1/chat/completions",
+        model: "deepseek-chat",
+      },
+      openai: {
+        label: "OpenAI",
+        badge: "",
+        endpoint: "https://api.openai.com/v1/chat/completions",
+        model: "gpt-4o-mini",
+      },
+      custom: {
+        label: "自定义兼容",
+        badge: "",
+        endpoint: "",
+        model: "",
+      },
+    };
+
+    async function loadLlmAccounts() {
+      try {
+        const data = await api("/admin/api/llm-accounts");
+        LLM_ACCOUNTS_CACHE = data.accounts || [];
+        const s = data.summary || {};
+
+        document.getElementById("llmAccKpiActive").textContent = s.active_account_name || "未设置";
+        document.getElementById("llmAccKpiModel").textContent = `模型：${s.active_model_name || "-"}`;
+        document.getElementById("llmAccKpiBackups").textContent = String(s.enabled_backups || 0);
+        document.getElementById("llmAccKpiToday").textContent = String(s.today_requests || 0);
+        document.getElementById("llmAccKpiTotal").textContent = `累计：${s.total_requests || 0} 次`;
+        document.getElementById("llmAccKpiFreeToday").textContent = String(s.today_free_requests || 0);
+        document.getElementById("llmAccKpiFreeTotal").textContent = `累计免费：${s.total_free_requests || 0} 次`;
+        document.getElementById("llmAccKpiPaidToday").textContent = String(s.today_paid_requests || 0);
+        const billingDenom = (s.total_free_requests || 0) + (s.total_paid_requests || 0);
+        const paidPct = billingDenom > 0 ? (((s.total_paid_requests || 0) / billingDenom) * 100).toFixed(1) : "0.0";
+        document.getElementById("llmAccKpiPaidTotal").textContent = `累计付费：${s.total_paid_requests || 0} 次（占比 ${paidPct}%）`;
+        document.getElementById("llmAccKpiErrors").textContent = String(s.total_errors || 0);
+        const errRate = s.total_requests > 0 ? ((s.total_errors / s.total_requests) * 100).toFixed(1) : "0.0";
+        document.getElementById("llmAccKpiErrorRate").textContent = `异常率：${errRate}%`;
+        document.getElementById("llmAccEnvNote").textContent = s.env_fallback_present
+          ? "服务端 .env 兜底 Key：已配置"
+          : "服务端 .env 兜底 Key：未配置";
+
+        const tbody = document.getElementById("llmAccountsBody");
+        if (!LLM_ACCOUNTS_CACHE.length) {
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:28px">暂无大模型账号，请点击右上角「新增模型账号」添加。</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = LLM_ACCOUNTS_CACHE.map((acc) => {
+          const pm = LLM_PROVIDER_META[acc.provider] || LLM_PROVIDER_META.custom;
+          const statusBadge = acc.is_active
+            ? `<span class="badge green">线上主用</span>`
+            : acc.is_enabled
+            ? `<span class="badge indigo">备用启用</span>`
+            : `<span class="badge">已停用</span>`;
+
+          const limitText = acc.daily_limit > 0 ? `${acc.daily_limit} 次/日` : "不限";
+          let healthBadge = `<span style="font-size:12px;color:var(--muted)">尚未调用</span>`;
+          if (acc.last_status === "ok" || acc.last_status === "tested_ok") {
+            healthBadge = `<span class="badge green">${acc.last_status === "tested_ok" ? "测试通过" : "正常"}</span>`;
+          } else if (acc.last_status === "error" || acc.last_status === "tested_fail") {
+            healthBadge = `<span class="badge red" title="${esc(acc.last_error || "")}">${acc.last_status === "tested_fail" ? "测试失败" : "调用异常"}</span>`;
+          }
+
+          return `
+            <tr>
+              <td>
+                <div style="font-weight:600">${esc(acc.name)}</div>
+                <div style="margin-top:4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                  <span class="badge ${pm.badge}">${esc(pm.label)}</span>
+                  ${acc.notes ? `<span style="font-size:11.5px;color:var(--muted)">${esc(acc.notes)}</span>` : ""}
+                </div>
+              </td>
+              <td>
+                <div style="font-family:monospace;font-size:12.5px;font-weight:600">${esc(acc.model_name)}</div>
+                <div style="font-size:11.5px;color:var(--muted);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(acc.endpoint)}">${esc(acc.endpoint)}</div>
+              </td>
+              <td>
+                <code style="font-size:12px;background:#f1f5f9;padding:3px 7px;border-radius:6px">${esc(acc.api_key_masked || "未配置")}</code>
+              </td>
+              <td>
+                <div>${statusBadge}</div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:4px">优先级：${acc.priority}</div>
+              </td>
+              <td>
+                <div style="font-size:12.5px">今日 <strong>${acc.today_requests}</strong> / 累计 ${acc.total_requests}</div>
+                <div style="font-size:11.5px;color:#0369a1;margin-top:2px">免费 ${acc.today_free_requests || 0}（累计 ${acc.total_free_requests || 0}）· 付费 ${acc.today_paid_requests || 0}（累计 ${acc.total_paid_requests || 0}）</div>
+                <div style="font-size:11.5px;color:var(--muted);margin-top:2px">失败 ${acc.total_errors} · 限额：${limitText}</div>
+              </td>
+              <td>
+                <div>${healthBadge}</div>
+                ${acc.last_error ? `<div style="font-size:11px;color:#dc2626;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px" title="${esc(acc.last_error)}">${esc(acc.last_error)}</div>` : ""}
+                ${acc.last_used_at ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(fmtTime(acc.last_used_at))}</div>` : ""}
+              </td>
+              <td>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <button class="secondary sm" id="btnTestLlm-${acc.id}" onclick="testLlmAccount(${acc.id})">测试连通</button>
+                  ${!acc.is_active ? `<button class="sm" onclick="activateLlmAccount(${acc.id}, '${esc(acc.name).replace(/'/g, "\\'")}')">设为主用</button>` : ""}
+                  <button class="secondary sm" onclick="openLlmAccountModal(${acc.id})">编辑/换Key</button>
+                  ${!acc.is_active ? `<button class="danger sm" onclick="deleteLlmAccount(${acc.id}, '${esc(acc.name).replace(/'/g, "\\'")}')">删除</button>` : ""}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      } catch (err) {
+        toast("加载大模型账号失败：" + (err?.message || err));
+      }
+    }
+
+    function openLlmAccountModal(editId = null) {
+      const existing = editId ? LLM_ACCOUNTS_CACHE.find((a) => a.id === editId) : null;
+      const isEdit = Boolean(existing);
+
+      const old = document.getElementById("llmAccountModalBackdrop");
+      if (old) old.remove();
+
+      const backdrop = document.createElement("div");
+      backdrop.id = "llmAccountModalBackdrop";
+      backdrop.style.cssText =
+        "position:fixed;inset:0;background:rgba(15,23,42,.52);z-index:9998;display:flex;align-items:center;justify-content:center;padding:16px;";
+
+      const providerVal = existing?.provider || "volcengine";
+      const preset = LLM_PROVIDER_META[providerVal] || LLM_PROVIDER_META.volcengine;
+
+      backdrop.innerHTML = `
+        <div class="card" style="width:540px;max-width:96vw;max-height:92vh;overflow:auto;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,.22)">
+          <div style="font-size:16px;font-weight:700;margin-bottom:6px">${isEdit ? "✏️ 编辑大模型账号 / 更换 API Key" : "➕ 新增线上大模型账号"}</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-bottom:16px">保存前将进行超级管理员密码验证；API Key 仅存服务端并加密/脱敏展示。</div>
+
+          <div style="display:grid;gap:12px">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div>
+                <label>账号名称（必填）</label>
+                <input id="llmFormName" placeholder="如：火山方舟主账号（生产）" value="${esc(existing?.name || "")}" />
+              </div>
+              <div>
+                <label>大模型厂商</label>
+                <select id="llmFormProvider" onchange="applyLlmProviderPreset(${isEdit ? "true" : "false"})">
+                  <option value="volcengine" ${providerVal === "volcengine" ? "selected" : ""}>火山方舟（豆包）</option>
+                  <option value="dashscope" ${providerVal === "dashscope" ? "selected" : ""}>阿里云百炼（通义千问）</option>
+                  <option value="deepseek" ${providerVal === "deepseek" ? "selected" : ""}>DeepSeek</option>
+                  <option value="openai" ${providerVal === "openai" ? "selected" : ""}>OpenAI</option>
+                  <option value="custom" ${providerVal === "custom" ? "selected" : ""}>自定义 OpenAI 兼容接口</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label>接口地址 Endpoint（必填）</label>
+              <input id="llmFormEndpoint" placeholder="https://..." value="${esc(existing?.endpoint || preset.endpoint)}" />
+            </div>
+
+            <div>
+              <label>模型名称 / Endpoint ID（必填）</label>
+              <input id="llmFormModel" placeholder="例如 doubao-seed-2-0-lite-260215" value="${esc(existing?.model_name || preset.model)}" />
+            </div>
+
+            <div>
+              <label>${isEdit ? "新 API Key（留空则保持当前 Key 不变）" : "API Key（必填）"}</label>
+              <input id="llmFormKey" type="password" autocomplete="new-password" placeholder="${isEdit ? `当前：${esc(existing.api_key_masked || "已配置")}，如需轮换请粘贴新 Key` : "粘贴厂商控制台生成的 API Key"}" />
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div>
+                <label>容灾优先级（数字越小越优先）</label>
+                <input id="llmFormPriority" type="number" value="${existing?.priority ?? 100}" />
+              </div>
+              <div>
+                <label>每日调用上限（0 = 不限制）</label>
+                <input id="llmFormDailyLimit" type="number" min="0" value="${existing?.daily_limit ?? 0}" />
+              </div>
+            </div>
+
+            <div>
+              <label>账号备注（选填，如所属主体/余额提醒）</label>
+              <input id="llmFormNotes" placeholder="如：飞岛科技主账号 · 2026.12 轮换" value="${esc(existing?.notes || "")}" />
+            </div>
+
+            <div class="row" style="gap:18px;margin-top:2px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+                <input id="llmFormEnabled" type="checkbox" ${existing ? (existing.is_enabled ? "checked" : "") : "checked"} ${existing?.is_active ? "disabled" : ""} />
+                <span>启用该账号（参与主用或自动容灾）</span>
+              </label>
+              ${!isEdit ? `
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+                <input id="llmFormSetActive" type="checkbox" />
+                <span>保存后立即设为线上主用</span>
+              </label>` : ""}
+            </div>
+          </div>
+
+          <div class="row" style="justify-content:flex-end;gap:10px;margin-top:18px">
+            <button class="secondary sm" onclick="document.getElementById('llmAccountModalBackdrop')?.remove()">取消</button>
+            <button class="sm" onclick="submitLlmAccountForm(${isEdit ? existing.id : "null"})">${isEdit ? "验证密码并保存" : "验证密码并新增"}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(backdrop);
+    }
+
+    function applyLlmProviderPreset(isEdit) {
+      if (isEdit) return;
+      const p = document.getElementById("llmFormProvider")?.value || "volcengine";
+      const preset = LLM_PROVIDER_META[p];
+      if (!preset) return;
+      const epEl = document.getElementById("llmFormEndpoint");
+      const mdEl = document.getElementById("llmFormModel");
+      if (epEl && preset.endpoint) epEl.value = preset.endpoint;
+      if (mdEl && preset.model) mdEl.value = preset.model;
+    }
+
+    function submitLlmAccountForm(editId) {
+      const payload = {
+        name: document.getElementById("llmFormName")?.value.trim() || "",
+        provider: document.getElementById("llmFormProvider")?.value || "volcengine",
+        endpoint: document.getElementById("llmFormEndpoint")?.value.trim() || "",
+        model_name: document.getElementById("llmFormModel")?.value.trim() || "",
+        api_key: document.getElementById("llmFormKey")?.value.trim() || "",
+        priority: parseInt(document.getElementById("llmFormPriority")?.value || "100", 10) || 100,
+        daily_limit: Math.max(0, parseInt(document.getElementById("llmFormDailyLimit")?.value || "0", 10) || 0),
+        notes: document.getElementById("llmFormNotes")?.value.trim() || "",
+        is_enabled: Boolean(document.getElementById("llmFormEnabled")?.checked),
+        set_active: Boolean(document.getElementById("llmFormSetActive")?.checked),
+      };
+
+      if (!payload.name || !payload.endpoint || !payload.model_name) {
+        toast("请填写账号名称、Endpoint 和模型名称");
+        return;
+      }
+      if (!editId && !payload.api_key) {
+        toast("新增账号必须填写 API Key");
+        return;
+      }
+
+      openAdminPasswordModal({
+        title: editId ? "确认更新大模型账号" : "确认新增大模型账号",
+        description: editId
+          ? `即将保存「${payload.name}」的修改${payload.api_key ? "并轮换 API Key" : ""}，请输入超级管理员密码确认。`
+          : `即将新增「${payload.name}」(${payload.model_name})${payload.set_active ? " 并立即切为线上主用" : ""}，请输入超级管理员密码确认。`,
+        confirmLabel: "验证并保存",
+        onConfirm: async (admin_password) => {
+          if (editId) {
+            await api(`/admin/api/llm-accounts/${editId}`, {
+              method: "PUT",
+              body: { ...payload, admin_password },
+            });
+            toast("大模型账号已更新");
+          } else {
+            await api("/admin/api/llm-accounts", {
+              method: "POST",
+              body: { ...payload, admin_password },
+            });
+            toast("大模型账号已新增");
+          }
+          document.getElementById("llmAccountModalBackdrop")?.remove();
+          loadLlmAccounts();
+        },
+      });
+    }
+
+    async function activateLlmAccount(id, name) {
+      openAdminPasswordModal({
+        title: "确认切换线上主用大模型账号",
+        description: `将立即把「${name}」切换为 ECS 代理主用账号（所有线上 App 解析请求即时生效，无需发版），请输入超级管理员密码确认。`,
+        confirmLabel: "验证并立即切换",
+        onConfirm: async (admin_password) => {
+          await api(`/admin/api/llm-accounts/${id}/activate`, {
+            method: "POST",
+            body: { admin_password },
+          });
+          toast(`已将「${name}」切换为线上主用账号`);
+          loadLlmAccounts();
+        },
+      });
+    }
+
+    async function testLlmAccount(id) {
+      const btn = document.getElementById(`btnTestLlm-${id}`);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "测试中...";
+      }
+      try {
+        const res = await api(`/admin/api/llm-accounts/${id}/test`, { method: "POST" });
+        if (res.ok) {
+          toast(`✅ 连通成功（${res.duration_ms}ms）：${res.reply || "OK"}`);
+        } else {
+          toast(`❌ 连通失败（${res.duration_ms}ms）：${res.error || "未知错误"}`);
+        }
+      } catch (err) {
+        toast(`❌ 测试异常：${err?.message || err}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "测试连通";
+        }
+        loadLlmAccounts();
+      }
+    }
+
+    async function deleteLlmAccount(id, name) {
+      openAdminPasswordModal({
+        title: "确认删除大模型账号",
+        description: `即将永久删除备用账号「${name}」，请输入超级管理员密码确认。`,
+        confirmLabel: "验证并删除",
+        onConfirm: async (admin_password) => {
+          await api(`/admin/api/llm-accounts/${id}`, {
+            method: "DELETE",
+            body: { admin_password },
+          });
+          toast(`已删除大模型账号「${name}」`);
+          loadLlmAccounts();
+        },
+      });
+    }
+
+    // ============================================================
+    // Hover-to-Zoom Readable Recipe Preview (Cache & LLM Audit Logs)
+    // ============================================================
+    let RECIPE_PREVIEW_HIDE_TIMER = null;
+
+    function ensureRecipeHoverPopover() {
+      let el = document.getElementById("recipeHoverPopover");
+      if (!el) {
+        el = document.createElement("div");
+        el.id = "recipeHoverPopover";
+        el.className = "recipe-hover-popover hidden";
+        el.addEventListener("mouseenter", cancelHideRecipeHoverPreview);
+        el.addEventListener("mouseleave", scheduleHideRecipeHoverPreview);
+        document.body.appendChild(el);
+      }
+      return el;
+    }
+
+    function mapDifficultyZh(raw) {
+      const s = String(raw || "").toLowerCase().trim();
+      if (!s) return "适中";
+      if (s === "easy" || s === "简单") return "简单";
+      if (s === "hard" || s === "advanced" || s === "困难" || s === "进阶") return "进阶";
+      return "适中";
+    }
+
+    function parseRecipeForPreview(rawJson) {
+      if (!rawJson || typeof rawJson !== "string") return null;
+      const trimmed = rawJson.trim();
+      if (!trimmed) return null;
+      try {
+        const obj = JSON.parse(trimmed);
+        if (!obj || typeof obj !== "object") return null;
+        return obj;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function normalizeIngList(arr) {
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .map((item) => {
+          if (typeof item === "string") return { name: item, amount: "" };
+          if (item && typeof item === "object") {
+            return {
+              name: String(item.name || item.title || "").trim(),
+              amount: String(item.amount || item.quantity || "").trim(),
+            };
+          }
+          return null;
+        })
+        .filter((x) => x && x.name);
+    }
+
+    function buildRecipePreviewTriggerHtml(source, idx, rawJson, status, errMsg) {
+      const r = parseRecipeForPreview(rawJson);
+      if (status === "non_recipe" || status === "nonFood" || (r && String(r.category || "").includes("非食物"))) {
+        return `<button type="button" class="recipe-preview-trigger" onmouseenter="showRecipeHoverPreview(event, '${source}', ${idx})" onmouseleave="scheduleHideRecipeHoverPreview()" onclick="showRecipeHoverPreview(event, '${source}', ${idx})">
+          <span class="rpt-title" style="color:#b45309">⚠️ 非食谱内容</span>
+          <span class="rpt-meta">悬停查看拦截详情</span>
+        </button>`;
+      }
+      if (!r) {
+        if (errMsg) {
+          return `<button type="button" class="recipe-preview-trigger" onmouseenter="showRecipeHoverPreview(event, '${source}', ${idx})" onmouseleave="scheduleHideRecipeHoverPreview()">
+            <span class="rpt-title" style="color:#dc2626">❌ 解析异常</span>
+            <span class="rpt-meta">悬停查看报错</span>
+          </button>`;
+        }
+        return `<span style="font-size:12px;color:var(--muted)">—</span>`;
+      }
+      const ings = r.ingredients || {};
+      const nMain = normalizeIngList(ings.main || r.mainIngredients).length;
+      const nAux = normalizeIngList(ings.auxiliary || ings.aux).length;
+      const nSea = normalizeIngList(ings.seasonings || ings.seasoning).length;
+      const nSteps = Array.isArray(r.steps) ? r.steps.length : 0;
+      const title = r.name || r.title || "未命名菜谱";
+      const diff = mapDifficultyZh(r.metrics?.difficulty || r.difficulty);
+      const timeStr = r.metrics?.time || r.cookingTime || "";
+      return `<button type="button" class="recipe-preview-trigger" onmouseenter="showRecipeHoverPreview(event, '${source}', ${idx})" onmouseleave="scheduleHideRecipeHoverPreview()" onclick="showRecipeHoverPreview(event, '${source}', ${idx})">
+        <span class="rpt-title">🍳 ${esc(title)}</span>
+        <span class="rpt-meta">${nMain + nAux + nSea}食材 · ${nSteps}步${timeStr ? " · " + esc(timeStr) : ""} · ${esc(diff)}</span>
+      </button>`;
+    }
+
+    function renderReadableRecipeCardHtml(rawJson, status, errMsg) {
+      const r = parseRecipeForPreview(rawJson);
+      if (!r) {
+        return `
+          <div class="rhp-head">
+            <div class="rhp-title">${status === "non_recipe" ? "⚠️ 非食谱内容" : "暂无可读菜谱结果"}</div>
+            <div class="rhp-sub">${esc(errMsg || "该条日志未返回结构化菜谱 JSON")}</div>
+          </div>`;
+      }
+      if (status === "non_recipe" || status === "nonFood" || String(r.category || "").includes("非食物")) {
+        return `
+          <div class="rhp-head">
+            <div class="rhp-title" style="color:#b45309">⚠️ 非食谱内容（已拦截）</div>
+            <div class="rhp-sub">${esc(errMsg || r.description || r.reason || "模型判定该内容不属于可制作菜谱")}</div>
+          </div>`;
+      }
+
+      const title = r.name || r.title || "未命名菜谱";
+      const subtitle = r.subtitle || r.description || "";
+      const timeStr = r.metrics?.time || r.cookingTime || "-";
+      const calStr = r.metrics?.calories || r.calories || "";
+      const diffStr = mapDifficultyZh(r.metrics?.difficulty || r.difficulty);
+
+      const ings = r.ingredients || {};
+      const mainList = normalizeIngList(ings.main || r.mainIngredients);
+      const auxList = normalizeIngList(ings.auxiliary || ings.aux);
+      const seaList = normalizeIngList(ings.seasonings || ings.seasoning);
+
+      const renderIngGroup = (label, list, cls) => {
+        if (!list.length) return "";
+        return `
+          <div class="rhp-sec-title">${label}（${list.length}）</div>
+          <div class="rhp-ing-wrap">
+            ${list.map((x) => `<span class="rhp-ing-pill ${cls}"><strong>${esc(x.name)}</strong>${x.amount ? ` <span style="opacity:0.8">${esc(x.amount)}</span>` : ""}</span>`).join("")}
+          </div>`;
+      };
+
+      const steps = Array.isArray(r.steps) ? r.steps : [];
+      const stepsHtml = steps.length
+        ? `<div class="rhp-sec-title">制作步骤（${steps.length} 步）</div>` +
+          steps.map((s, i) => {
+            const num = String((typeof s === "object" && s.number) ? s.number : String(i + 1).padStart(2, "0"));
+            const stTitle = typeof s === "object" && s.title ? `<strong>${esc(s.title)}</strong>：` : "";
+            const stText = typeof s === "string" ? s : String(s?.text || s?.description || s?.detail || "");
+            const stageTag = typeof s === "object" && s.stage === "prep"
+              ? `<span style="font-size:10.5px;color:#059669;margin-right:4px">[备菜]</span>`
+              : (typeof s === "object" && s.stage === "cook" ? `<span style="font-size:10.5px;color:#ea580c;margin-right:4px">[烹饪]</span>` : "");
+            return `<div class="rhp-step"><span class="rhp-step-num">${esc(num)}</span><div>${stageTag}${stTitle}${esc(stText)}</div></div>`;
+          }).join("")
+        : `<div style="font-size:12px;color:var(--muted);margin-top:8px">（无步骤明细）</div>`;
+
+      const notes = Array.isArray(r.chefs_notes) ? r.chefs_notes : (Array.isArray(r.tips) ? r.tips : []);
+      const notesHtml = notes.length
+        ? `<div class="rhp-sec-title">主厨小贴士</div><ul class="rhp-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`
+        : "";
+
+      return `
+        <div class="rhp-head">
+          <div class="rhp-title">🍳 ${esc(title)}</div>
+          ${subtitle ? `<div class="rhp-sub">${esc(subtitle)}</div>` : ""}
+          <div class="rhp-metrics">
+            <span class="rhp-chip">⏱ ${esc(timeStr)}</span>
+            ${calStr ? `<span class="rhp-chip">🔥 ${esc(calStr)} kcal</span>` : ""}
+            <span class="rhp-chip">📊 难度：${esc(diffStr)}</span>
+            <span class="rhp-chip">🥬 ${mainList.length + auxList.length + seaList.length} 种食材</span>
+          </div>
+        </div>
+        ${renderIngGroup("主料", mainList, "main")}
+        ${renderIngGroup("辅料", auxList, "aux")}
+        ${renderIngGroup("调料", seaList, "sea")}
+        ${stepsHtml}
+        ${notesHtml}
+      `;
+    }
+
+    function showRecipeHoverPreview(event, source, idx) {
+      cancelHideRecipeHoverPreview();
+      const pop = ensureRecipeHoverPopover();
+      const item = source === "cache" ? LAST_CACHE_ITEMS[idx] : LAST_LLM_LOGS[idx];
+      if (!item) return;
+
+      const rawJson = source === "cache" ? item.recipe_json : item.output_json;
+      const status = source === "cache" ? "uncommitted" : item.status;
+      const errMsg = source === "cache" ? "" : (item.error_message || "");
+
+      pop.innerHTML = renderReadableRecipeCardHtml(rawJson, status, errMsg);
+      pop.classList.remove("hidden");
+
+      const rect = event.currentTarget.getBoundingClientRect();
+      const popW = Math.min(440, window.innerWidth - 24);
+      let left = rect.right + 12;
+      if (left + popW > window.innerWidth - 12) {
+        left = Math.max(12, rect.left - popW - 12);
+      }
+      const popH = Math.min(pop.offsetHeight || 420, window.innerHeight * 0.78);
+      let top = rect.top - 12;
+      if (top + popH > window.innerHeight - 12) {
+        top = Math.max(12, window.innerHeight - popH - 12);
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    }
+
+    function scheduleHideRecipeHoverPreview() {
+      clearTimeout(RECIPE_PREVIEW_HIDE_TIMER);
+      RECIPE_PREVIEW_HIDE_TIMER = setTimeout(() => {
+        const pop = document.getElementById("recipeHoverPopover");
+        if (pop) pop.classList.add("hidden");
+      }, 180);
+    }
+
+    function cancelHideRecipeHoverPreview() {
+      clearTimeout(RECIPE_PREVIEW_HIDE_TIMER);
     }
 
     if (TOKEN) showApp();

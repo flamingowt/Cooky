@@ -78,10 +78,10 @@ public class RecipeDataManager: ObservableObject {
     @Published public var customAvatarData: Data? = nil
     @Published public var selectedAvatarPreset: String = "person.fill"
     
-    // User Profile Information (图一样式)
-    @Published public var userNickname: String = "船长"
+    // User Profile Information (全新安装默认游客态，登录 Apple ID 后分配私厨号与昵称)
+    @Published public var userNickname: String = "游客"
     @Published public var userBio: String = ""
-    @Published public var userIdNumber: String = "7779559087"
+    @Published public var userIdNumber: String = ""
     @Published public var isVIP: Bool = false
     @Published public var vipPlanName: String = ""
     
@@ -120,7 +120,38 @@ public class RecipeDataManager: ObservableObject {
                 let data = try Data(contentsOf: categoriesFileURL)
                 let decoded = try JSONDecoder().decode([DishCategory].self, from: data)
                 if !decoded.isEmpty {
-                    self.categories = decoded
+                    var migrated = false
+                    let updated = decoded.map { cat -> DishCategory in
+                        var newIcon = cat.iconName
+                        if cat.id == "rice" && (cat.iconName == "takeoutbag.and.cup.and.straw.fill" || cat.iconName == "fork.knife") {
+                            newIcon = "🍚"
+                        } else if cat.id == "noodles" && (cat.iconName == "flame.fill" || cat.iconName == "mug.fill") {
+                            newIcon = "🍜"
+                        } else if cat.id == "stirfry" && cat.iconName == "frying.pan.fill" {
+                            newIcon = "🍳"
+                        } else if cat.id == "drinks" && cat.iconName == "cup.and.saucer.fill" {
+                            newIcon = "🧋"
+                        } else if (cat.name.contains("甜点") || cat.name.contains("甜品") || cat.name.contains("蛋糕")) && (cat.iconName == "carrot.fill" || cat.iconName == "birthday.cake.fill") {
+                            newIcon = "🍰"
+                        }
+                        if newIcon != cat.iconName {
+                            migrated = true
+                            return DishCategory(
+                                id: cat.id,
+                                name: cat.name,
+                                englishName: cat.englishName,
+                                subtitle: cat.subtitle,
+                                updatedTimeAgo: cat.updatedTimeAgo,
+                                iconName: newIcon,
+                                dishes: cat.dishes
+                            )
+                        }
+                        return cat
+                    }
+                    self.categories = updated
+                    if migrated {
+                        saveCategories()
+                    }
                 } else {
                     self.categories = DishCategory.sampleCategories
                 }
@@ -156,19 +187,105 @@ public class RecipeDataManager: ObservableObject {
         }
         
         // Load User Info
-        if let savedNickname = UserDefaults.standard.string(forKey: userNicknameKey), !savedNickname.isEmpty {
-            self.userNickname = String(savedNickname.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        let savedAppleId = UserDefaults.standard.string(forKey: "cooky_account_apple_signin_id") ?? ""
+        let isGuest: Bool = {
+            if UserDefaults.standard.object(forKey: "cooky_account_guest_mode_v1") == nil {
+                return savedAppleId.isEmpty
+            }
+            return UserDefaults.standard.bool(forKey: "cooky_account_guest_mode_v1")
+        }()
+        if isGuest {
+            self.userNickname = "游客"
+            self.userBio = ""
+            self.userIdNumber = ""
+            self.customAvatarData = nil
+            self.selectedAvatarPreset = "person.fill"
+            self.isVIP = false
+            self.vipPlanName = ""
+        } else {
+            if let savedNickname = UserDefaults.standard.string(forKey: userNicknameKey), !savedNickname.isEmpty {
+                let clamped = Self.clampedNickname(savedNickname.trimmingCharacters(in: .whitespacesAndNewlines))
+                self.userNickname = clamped.isEmpty ? "私厨" : clamped
+            } else {
+                self.userNickname = "私厨"
+            }
+            if let savedBio = UserDefaults.standard.string(forKey: userBioKey) {
+                self.userBio = savedBio
+            }
+            if let savedId = UserDefaults.standard.string(forKey: userIdNumberKey), !savedId.isEmpty {
+                self.userIdNumber = savedId
+            }
+            self.isVIP = UserDefaults.standard.bool(forKey: isVIPKey)
+            if let savedPlan = UserDefaults.standard.string(forKey: vipPlanNameKey) {
+                self.vipPlanName = savedPlan
+            }
         }
-        if let savedBio = UserDefaults.standard.string(forKey: userBioKey) {
-            self.userBio = savedBio
+    }
+
+    // MARK: - Guest Mode Factory Reset & Instant Account Restore
+
+    /// 退出账号切换至游客模式：恢复出厂默认大类/预制菜谱、清空回收站、用户名置为「游客」且无私厨号（不删磁盘图片缓存）
+    public func resetToGuestFactoryState() {
+        self.categories = DishCategory.sampleCategories
+        self.deletedCategories = []
+        self.deletedDishes = []
+        self.userNickname = "游客"
+        self.userBio = ""
+        self.userIdNumber = ""
+        self.customAvatarData = nil
+        self.selectedAvatarPreset = "person.fill"
+        self.isVIP = false
+        self.vipPlanName = ""
+
+        saveCategories(triggerCloudSync: false)
+        saveTrash(triggerCloudSync: false)
+        UserDefaults.standard.set("游客", forKey: userNicknameKey)
+        UserDefaults.standard.set("", forKey: userBioKey)
+        UserDefaults.standard.set("", forKey: userIdNumberKey)
+        UserDefaults.standard.removeObject(forKey: avatarDataKey)
+        UserDefaults.standard.set("person.fill", forKey: avatarPresetKey)
+        UserDefaults.standard.set(false, forKey: isVIPKey)
+        UserDefaults.standard.set("", forKey: vipPlanNameKey)
+    }
+
+    /// 重新登录 Apple ID 后，从本地缓存快照秒速恢复原账号的全部大类、菜谱、回收站与个人资料
+    public func restoreFromAccountVault(
+        categories: [DishCategory],
+        deletedCategories: [DeletedCategoryItem],
+        deletedDishes: [DeletedDishItem],
+        userNickname: String,
+        userBio: String,
+        userIdNumber: String,
+        selectedAvatarPreset: String,
+        customAvatarData: Data?,
+        isVIP: Bool,
+        vipPlanName: String
+    ) {
+        self.categories = categories.isEmpty ? DishCategory.sampleCategories : categories
+        self.deletedCategories = deletedCategories
+        self.deletedDishes = deletedDishes
+        let resolvedName = userNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userNickname = (resolvedName.isEmpty || resolvedName == "游客") ? "船长" : resolvedName
+        self.userBio = userBio
+        self.userIdNumber = userIdNumber.isEmpty ? "7779559087" : userIdNumber
+        self.selectedAvatarPreset = selectedAvatarPreset.isEmpty ? "person.fill" : selectedAvatarPreset
+        self.customAvatarData = customAvatarData
+        self.isVIP = isVIP
+        self.vipPlanName = vipPlanName
+
+        saveCategories(triggerCloudSync: false)
+        saveTrash(triggerCloudSync: false)
+        UserDefaults.standard.set(self.userNickname, forKey: userNicknameKey)
+        UserDefaults.standard.set(self.userBio, forKey: userBioKey)
+        UserDefaults.standard.set(self.userIdNumber, forKey: userIdNumberKey)
+        UserDefaults.standard.set(self.selectedAvatarPreset, forKey: avatarPresetKey)
+        if let avatar = customAvatarData {
+            UserDefaults.standard.set(avatar, forKey: avatarDataKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: avatarDataKey)
         }
-        if let savedId = UserDefaults.standard.string(forKey: userIdNumberKey), !savedId.isEmpty {
-            self.userIdNumber = savedId
-        }
-        self.isVIP = UserDefaults.standard.bool(forKey: isVIPKey)
-        if let savedPlan = UserDefaults.standard.string(forKey: vipPlanNameKey) {
-            self.vipPlanName = savedPlan
-        }
+        UserDefaults.standard.set(self.isVIP, forKey: isVIPKey)
+        UserDefaults.standard.set(self.vipPlanName, forKey: vipPlanNameKey)
     }
     
     // MARK: - VIP Membership Management
@@ -181,15 +298,51 @@ public class RecipeDataManager: ObservableObject {
         UserDefaults.standard.set(planName, forKey: vipPlanNameKey)
         showToast("已开通私厨 VIP（\(planName)）")
     }
+
+    /// 由 StoreKit 2 权益同步调用（静默更新本地 VIP 状态，不触发额外提示弹窗）
+    public func syncVIPStatus(isVIP: Bool, planName: String) {
+        if self.isVIP != isVIP || self.vipPlanName != planName {
+            self.isVIP = isVIP
+            self.vipPlanName = planName
+        }
+        UserDefaults.standard.set(isVIP, forKey: isVIPKey)
+        UserDefaults.standard.set(planName, forKey: vipPlanNameKey)
+    }
     
     // MARK: - User Profile Management
-    public func updateProfile(nickname: String, bio: String) {
+    /// 昵称视觉长度上限：8 单位（中文/非 ASCII 计 2，英文/ASCII 计 1 → 最多 4 个汉字或 8 个英文字母）
+    public static let maxNicknameVisualUnits: Int = 8
+
+    public static func nicknameVisualUnits(_ text: String) -> Int {
+        text.reduce(0) { sum, ch in
+            sum + (ch.isASCII ? 1 : 2)
+        }
+    }
+
+    public static func clampedNickname(_ text: String) -> String {
+        var result = ""
+        var units = 0
+        for ch in text {
+            let weight = ch.isASCII ? 1 : 2
+            if units + weight > maxNicknameVisualUnits { break }
+            result.append(ch)
+            units += weight
+        }
+        return result
+    }
+
+    public func updateProfile(nickname: String, bio: String, triggerCloudSync: Bool = true) {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.userNickname = trimmed.isEmpty ? "船长" : String(trimmed.prefix(4))
+        let clamped = Self.clampedNickname(trimmed)
+        self.userNickname = clamped.isEmpty ? "船长" : clamped
         self.userBio = bio
         UserDefaults.standard.set(self.userNickname, forKey: userNicknameKey)
         UserDefaults.standard.set(self.userBio, forKey: userBioKey)
-        showToast("已保存个人资料")
+        if triggerCloudSync {
+            UserDefaults.standard.set(true, forKey: "cooky_has_completed_nickname_setup_v1")
+            showToast("已保存个人资料")
+            CookyCloudSyncManager.shared.schedulePush()
+        }
     }
     
     // MARK: - Avatar Management
@@ -203,6 +356,7 @@ public class RecipeDataManager: ObservableObject {
             UserDefaults.standard.removeObject(forKey: avatarDataKey)
         }
         showToast("已更新头像")
+        CookyCloudSyncManager.shared.schedulePush()
     }
     
     public func setAvatarPreset(_ preset: String) {
@@ -213,22 +367,29 @@ public class RecipeDataManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: avatarDataKey)
         UserDefaults.standard.set(preset, forKey: avatarPresetKey)
         showToast("已更换默认头像")
+        CookyCloudSyncManager.shared.schedulePush()
     }
     
-    public func saveCategories() {
+    public func saveCategories(triggerCloudSync: Bool = true) {
         do {
             let data = try JSONEncoder().encode(categories)
             try data.write(to: categoriesFileURL, options: .atomic)
+            if triggerCloudSync {
+                CookyCloudSyncManager.shared.schedulePush()
+            }
         } catch {
             print("Failed to save categories: \(error)")
         }
     }
     
-    public func saveTrash() {
+    public func saveTrash(triggerCloudSync: Bool = true) {
         do {
             let container = TrashContainer(categories: deletedCategories, dishes: deletedDishes)
             let data = try JSONEncoder().encode(container)
             try data.write(to: trashFileURL, options: .atomic)
+            if triggerCloudSync {
+                CookyCloudSyncManager.shared.schedulePush()
+            }
         } catch {
             print("Failed to save trash: \(error)")
         }
@@ -275,7 +436,8 @@ public class RecipeDataManager: ObservableObject {
     }
     
     // MARK: - Add Category
-    public func addCategory(name: String, subtitle: String, iconName: String = "fork.knife") {
+    @discardableResult
+    public func addCategory(name: String, subtitle: String, iconName: String = "fork.knife") -> DishCategory {
         let newCat = DishCategory(
             id: UUID().uuidString,
             name: name,
@@ -290,6 +452,7 @@ public class RecipeDataManager: ObservableObject {
         }
         saveCategories()
         showToast("已创建新分类「\(name)」")
+        return newCat
     }
     
     // MARK: - Add Dish
@@ -395,6 +558,47 @@ public class RecipeDataManager: ObservableObject {
         showToast("已保存「\(updatedDish.name)」")
     }
     
+    // MARK: - Move Dish Across Categories
+    public func moveDishToCategory(dishId: String, fromCategoryId: String, toCategoryId: String) {
+        guard fromCategoryId != toCategoryId,
+              let fromIdx = categories.firstIndex(where: { $0.id == fromCategoryId }),
+              let toIdx = categories.firstIndex(where: { $0.id == toCategoryId }),
+              let dishIdx = categories[fromIdx].dishes.firstIndex(where: { $0.id == dishId }) else {
+            return
+        }
+        
+        let oldCat = categories[fromIdx]
+        let targetCat = categories[toIdx]
+        var oldDishes = oldCat.dishes
+        let movedDish = oldDishes.remove(at: dishIdx).withCategoryId(toCategoryId)
+        
+        var targetDishes = targetCat.dishes
+        targetDishes.insert(movedDish, at: 0)
+        
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+            categories[fromIdx] = DishCategory(
+                id: oldCat.id,
+                name: oldCat.name,
+                englishName: oldCat.englishName,
+                subtitle: oldCat.subtitle,
+                updatedTimeAgo: "刚刚",
+                iconName: oldCat.iconName,
+                dishes: oldDishes
+            )
+            categories[toIdx] = DishCategory(
+                id: targetCat.id,
+                name: targetCat.name,
+                englishName: targetCat.englishName,
+                subtitle: targetCat.subtitle,
+                updatedTimeAgo: "刚刚",
+                iconName: targetCat.iconName,
+                dishes: targetDishes
+            )
+        }
+        saveCategories()
+        showToast("已将「\(movedDish.name)」移至「\(targetCat.name)」")
+    }
+    
     /// 将用户新选的图片压缩落盘到 Documents 目录，返回可供 DishImageLoader 加载的文件名
     public static func saveEditedImage(_ image: UIImage, prefix: String) -> String? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
@@ -425,7 +629,10 @@ public class RecipeDataManager: ObservableObject {
     // MARK: - Delete & Trash
     public func deleteCategory(id: String) {
         guard let index = categories.firstIndex(where: { $0.id == id }) else { return }
-        let removed = categories.remove(at: index)
+        let removed = categories[index]
+        withAnimation(.easeInOut(duration: 0.52)) {
+            categories.remove(at: index)
+        }
         let trashItem = DeletedCategoryItem(category: removed)
         deletedCategories.insert(trashItem, at: 0)
         
@@ -444,15 +651,17 @@ public class RecipeDataManager: ObservableObject {
         var dishes = cat.dishes
         let removedDish = dishes.remove(at: dishIndex)
         
-        categories[catIndex] = DishCategory(
-            id: cat.id,
-            name: cat.name,
-            englishName: cat.englishName,
-            subtitle: cat.subtitle,
-            updatedTimeAgo: cat.updatedTimeAgo,
-            iconName: cat.iconName,
-            dishes: dishes
-        )
+        withAnimation(.easeInOut(duration: 0.52)) {
+            categories[catIndex] = DishCategory(
+                id: cat.id,
+                name: cat.name,
+                englishName: cat.englishName,
+                subtitle: cat.subtitle,
+                updatedTimeAgo: cat.updatedTimeAgo,
+                iconName: cat.iconName,
+                dishes: dishes
+            )
+        }
         
         let trashDish = DeletedDishItem(
             dish: removedDish,
@@ -575,18 +784,24 @@ public class RecipeDataManager: ObservableObject {
     }
     
     public func deleteCategoryPermanently(id: String) {
-        deletedCategories.removeAll(where: { $0.id == id })
+        withAnimation(.easeInOut(duration: 0.48)) {
+            deletedCategories.removeAll(where: { $0.id == id })
+        }
         saveTrash()
     }
     
     public func deleteDishPermanently(id: String) {
-        deletedDishes.removeAll(where: { $0.id == id })
+        withAnimation(.easeInOut(duration: 0.48)) {
+            deletedDishes.removeAll(where: { $0.id == id })
+        }
         saveTrash()
     }
     
     public func clearTrash() {
-        deletedCategories.removeAll()
-        deletedDishes.removeAll()
+        withAnimation(.easeInOut(duration: 0.48)) {
+            deletedCategories.removeAll()
+            deletedDishes.removeAll()
+        }
         saveTrash()
         showToast("已清空回收站", allowUndo: false)
     }

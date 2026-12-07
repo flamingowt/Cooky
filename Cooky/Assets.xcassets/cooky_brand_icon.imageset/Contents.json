@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "cooky_brand_icon.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

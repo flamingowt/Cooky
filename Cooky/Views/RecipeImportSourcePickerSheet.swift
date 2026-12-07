@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import PhotosUI
 import AVFoundation
 import UniformTypeIdentifiers
@@ -7,11 +8,14 @@ import UniformTypeIdentifiers
 public struct RecipeImportSourcePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var workflowManager = RecipeAIWorkflowManager.shared
+    @ObservedObject private var cloudSync = CookyCloudSyncManager.shared
+    @ObservedObject private var dataManager = RecipeDataManager.shared
     
     // 链接导入状态
     @State private var linkText: String = ""
     @State private var isEditingLink: Bool = false
     @FocusState private var isLinkEditorFocused: Bool
+    @State private var invalidLinkAlertMessage: String? = nil
     
     // 相机与相册状态
     @State private var showCamera: Bool = false
@@ -21,10 +25,16 @@ public struct RecipeImportSourcePickerSheet: View {
     private let cardHeight: CGFloat = 116
     public let startWithLinkEditor: Bool
     public let prefilledLinkText: String?
+    public let autoDetectedClipboardURL: Bool
     
-    public init(startWithLinkEditor: Bool = false, prefilledLinkText: String? = nil) {
+    public init(
+        startWithLinkEditor: Bool = false,
+        prefilledLinkText: String? = nil,
+        autoDetectedClipboardURL: Bool = false
+    ) {
         self.startWithLinkEditor = startWithLinkEditor
         self.prefilledLinkText = prefilledLinkText
+        self.autoDetectedClipboardURL = autoDetectedClipboardURL
         self._isEditingLink = State(initialValue: startWithLinkEditor)
         self._linkText = State(initialValue: prefilledLinkText ?? "")
     }
@@ -35,6 +45,61 @@ public struct RecipeImportSourcePickerSheet: View {
                 .ignoresSafeArea()
             
             VStack(spacing: 12) {
+                if !cloudSync.isGuestMode {
+                    let totalLeft = cloudSync.totalRemainingParseCount
+                    let monthlyLeft = cloudSync.monthlyRemainingCount
+                    let allowance = cloudSync.currentMonthlyAllowance
+                    let topUpLeft = cloudSync.topUpRemainingCount
+                    let quotaPrimaryLine: String = {
+                        if totalLeft == 0 {
+                            return cloudSync.quotaExhaustedMessage
+                        }
+                        if !dataManager.isVIP {
+                            return "免费版 · 本月剩余 \(monthlyLeft) 次"
+                        }
+                        return "\(cloudSync.vipTier.displayName) · 本月剩余 \(monthlyLeft)/\(allowance) 次"
+                    }()
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(totalLeft > 0 ? Color(red: 0.36, green: 0.31, blue: 0.25) : Color(red: 0.46, green: 0.43, blue: 0.40))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(quotaPrimaryLine)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(totalLeft > 0 ? Color(red: 0.26, green: 0.24, blue: 0.21) : Color(red: 0.46, green: 0.43, blue: 0.40))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            if totalLeft > 0 && topUpLeft > 0 {
+                                Text("加量包剩余 \(topUpLeft) 次")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(Color(red: 0.48, green: 0.43, blue: 0.37))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Button(dataManager.isVIP ? "补充额度" : "开通 VIP") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                                NotificationCenter.default.post(name: CookyCloudSyncManager.requestVIPNotification, object: nil)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(Capsule().fill(Color(red: 0.10, green: 0.10, blue: 0.10)))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(totalLeft > 0 ? Color(red: 0.96, green: 0.95, blue: 0.93) : Color(red: 0.95, green: 0.94, blue: 0.92))
+                    )
+                }
+
                 if !startWithLinkEditor && !isEditingLink {
                     // 1. 相机拍摄卡片（虚线圈，三分等高）
                     cameraDashedCard
@@ -47,19 +112,6 @@ public struct RecipeImportSourcePickerSheet: View {
                 
                 // 3. 链接导入卡片（未展开时三分等高；点击后隐藏前两项并放大为可编辑区域）
                 linkImportDashedCard
-                
-                // 全局解析中状态条（若有）
-                if workflowManager.isProcessing {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .scaleEffect(0.9)
-                        Text(workflowManager.statusMessage)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(Color(uiColor: .secondaryLabel))
-                    }
-                    .padding(.top, 2)
-                    .transition(.opacity)
-                }
                 
                 if !isEditingLink {
                     Spacer(minLength: 0)
@@ -110,7 +162,7 @@ public struct RecipeImportSourcePickerSheet: View {
                 var loadedImages: [UIImage] = []
                 for item in newItems {
                     if let data = try? await item.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
+                       let img = PhotoStitchProcessor.downsampledImage(from: data, maxPixelSize: 1600) {
                         loadedImages.append(img)
                     }
                 }
@@ -122,18 +174,25 @@ public struct RecipeImportSourcePickerSheet: View {
                 }
             }
         }
+        .alert(
+            "非有效链接",
+            isPresented: Binding(
+                get: { invalidLinkAlertMessage != nil },
+                set: { if !$0 { invalidLinkAlertMessage = nil } }
+            )
+        ) {
+            Button("我知道了", role: .cancel) {
+                invalidLinkAlertMessage = nil
+            }
+        } message: {
+            Text(invalidLinkAlertMessage ?? "")
+        }
         .onAppear {
             if startWithLinkEditor {
-                let hasPrefilled = !(prefilledLinkText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if !hasPrefilled && linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let clipboardString = UIPasteboard.general.string,
-                   !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    linkText = clipboardString
-                }
+                let hasPrefilled = !linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if !isEditingLink {
                     enterLinkEditMode()
                 } else if !hasPrefilled {
-                    // 仅在手动打开且未预填时自动拉起键盘；自动检测到剪贴板分享链接时保持收起，方便一键点击「开始解析」
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         isLinkEditorFocused = true
                     }
@@ -172,7 +231,7 @@ public struct RecipeImportSourcePickerSheet: View {
     private var photosPickerDashedCard: some View {
         PhotosPicker(
             selection: $selectedPhotosItems,
-            maxSelectionCount: 9,
+            maxSelectionCount: 20,
             matching: .any(of: [.images, .videos])
         ) {
             ZStack {
@@ -220,30 +279,22 @@ public struct RecipeImportSourcePickerSheet: View {
                 }
                 .buttonStyle(ScaleCardButtonStyle())
             } else {
-                // 展开编辑状态：大尺寸可编辑文本区 + 剪贴板快捷粘贴 + 返回按钮 + 开始解析按钮
+                // 展开编辑状态：大尺寸可编辑文本区 + 原生无弹窗 PasteButton + 返回按钮 + 开始解析按钮
                 VStack(spacing: 12) {
                     HStack(spacing: 10) {
                         Image(systemName: "link")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(Color(red: 0.0, green: 0.48, blue: 1.0))
                         
-                        Text("粘贴或编辑菜谱链接")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(.primary)
+                        Text(
+                            autoDetectedClipboardURL && linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? "检测到剪贴板链接"
+                                : "粘贴或编辑菜谱链接"
+                        )
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary)
                         
                         Spacer()
-                        
-                        Button(action: {
-                            pasteFromClipboard()
-                        }) {
-                            Text("粘贴剪贴板")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(Color(red: 0.0, green: 0.48, blue: 1.0))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color(red: 0.89, green: 0.95, blue: 1.0))
-                                .clipShape(Capsule())
-                        }
                         
                         Button(action: {
                             exitLinkEditMode()
@@ -277,29 +328,20 @@ public struct RecipeImportSourcePickerSheet: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     
+                    let isLinkEmpty = linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     Button(action: {
                         startParsingLink()
                     }) {
-                        HStack(spacing: 6) {
-                            if workflowManager.isProcessing {
-                                ProgressView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                    .scaleEffect(0.85)
-                                Text("正在解析...")
-                                    .font(.system(size: 15, weight: .bold))
-                            } else {
-                                Text("开始解析")
-                                    .font(.system(size: 15, weight: .bold))
-                            }
-                        }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.black.opacity(0.35) : Color.black)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.15), radius: 4, y: 2)
+                        Text("开始解析")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color.black.opacity(isLinkEmpty ? 0.28 : 1.0))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: Color.black.opacity(isLinkEmpty ? 0.0 : 0.15), radius: 4, y: 2)
                     }
-                    .disabled(workflowManager.isProcessing || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isLinkEmpty)
                 }
                 .padding(16)
             }
@@ -324,16 +366,13 @@ public struct RecipeImportSourcePickerSheet: View {
     // MARK: - Actions
     private func enterLinkEditMode() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let clipboardString = UIPasteboard.general.string,
-           !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            linkText = clipboardString
-        }
         withAnimation(.spring(response: 0.36, dampingFraction: 0.85)) {
             isEditingLink = true
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            isLinkEditorFocused = true
+        if linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                isLinkEditorFocused = true
+            }
         }
     }
     
@@ -350,19 +389,52 @@ public struct RecipeImportSourcePickerSheet: View {
         }
     }
     
-    private func pasteFromClipboard() {
+    private func handlePastedProviders(_ providers: [NSItemProvider], autoParse: Bool) {
+        guard let provider = providers.first else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if let clipboardString = UIPasteboard.general.string,
-           !clipboardString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                linkText = clipboardString
+
+        let applyPastedText: (String) -> Void = { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    self.linkText = trimmed
+                }
+                if autoParse && RecipeAIWorkflowManager.extractFirstValidWebURL(from: trimmed) != nil {
+                    self.startParsingLink()
+                }
+            }
+        }
+
+        if provider.canLoadObject(ofClass: NSString.self) {
+            _ = provider.loadObject(ofClass: NSString.self) { item, _ in
+                if let text = item as? String {
+                    applyPastedText(text)
+                }
+            }
+        } else if provider.canLoadObject(ofClass: NSURL.self) {
+            _ = provider.loadObject(ofClass: NSURL.self) { item, _ in
+                if let url = item as? URL {
+                    applyPastedText(url.absoluteString)
+                }
             }
         }
     }
     
     private func startParsingLink() {
+        let urlToProcess = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard RecipeAIWorkflowManager.extractFirstValidWebURL(from: urlToProcess) != nil else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            AnalyticsManager.shared.track(eventName: "parse_not_link", properties: [
+                "kind": "link",
+                "source_tag": "链接导入",
+                "input_length": urlToProcess.count,
+                "error": "not_a_valid_link"
+            ])
+            invalidLinkAlertMessage = "当前输入的内容不是有效网页链接，请粘贴小红书、抖音、B站或下厨房等平台的分享链接。"
+            return
+        }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let urlToProcess = linkText
         AnalyticsManager.shared.track(eventName: "import_submit", properties: [
             "kind": "link",
             "source_tag": "链接导入",
@@ -428,6 +500,9 @@ struct CameraCaptureView: UIViewControllerRepresentable {
             if let videoURL = info[.mediaURL] as? URL {
                 parent.onCaptureVideo(videoURL)
             } else if let img = info[.originalImage] as? UIImage {
+                if picker.sourceType == .camera {
+                    CameraCaptureView.savePhotoToLibrary(img)
+                }
                 parent.onCaptureImage(img)
             }
             parent.dismiss()
@@ -435,6 +510,15 @@ struct CameraCaptureView: UIViewControllerRepresentable {
         
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             parent.dismiss()
+        }
+    }
+    
+    static func savePhotoToLibrary(_ image: UIImage) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else { return }
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }, completionHandler: nil)
         }
     }
 }

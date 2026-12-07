@@ -6,7 +6,10 @@ struct CookyApp: App {
 
     init() {
         Self.resetLegacyUserDataForPresetV2IfNeeded()
+        CookyCloudSyncManager.shared.migrateLegacyGuestWorkspaceIfNeeded()
         #if DEBUG
+        Self.resetVIPAndQuotaForSandboxRetestIfNeeded()
+        CookyCloudSyncManager.shared.resetCurrentAccountVIPOnceIfNeeded()
         Self.resetFirstRunCoachOnDebugReinstall()
         #endif
         IngredientIconMapper.shared.onUnmatchedIngredient = { name, category in
@@ -18,7 +21,9 @@ struct CookyApp: App {
             return (isVip: dm.isVIP, dishCount: totalDishes, categoryCount: dm.categories.count)
         }
         _ = CloudKitConfigManager.shared
+        _ = CookyStoreKitManager.shared
         _ = AnalyticsManager.shared
+        _ = CookyNotificationManager.shared
         MonitorManager.shared.start()
         AnalyticsManager.shared.track(eventName: "app_open", properties: [
             "launch_type": "cold",
@@ -68,6 +73,39 @@ struct CookyApp: App {
     }
 
     #if DEBUG
+    /// 一次性清除本地 VIP 状态与额度缓存，便于真机沙盒从零重新验证首购、续费、升档与加量包
+    private static func resetVIPAndQuotaForSandboxRetestIfNeeded() {
+        let flagKey = "cooky_reset_vip_sandbox_retest_20261205_v1"
+        guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
+
+        let keysToReset = [
+            "cooky_vip_tier_v2",
+            "cooky_vip_expiration_ts_v2",
+            "cooky_vip_will_autorenew_v2",
+            "cooky_vip_stacked_exp_ts_v1",
+            "cooky_vip_stacked_tier_v1",
+            "cooky_verified_lifetime_owned_v2",
+            "cooky_processed_consumable_tx_ids_v1",
+            "cooky_quota_monthly_used_v2",
+            "cooky_quota_topup_remaining_v2",
+            "cooky_quota_cycle_key_v3",
+            "cooky_quota_free_anchor_v3",
+            "cooky_quota_vip_anchor_v3",
+            "cooky_quota_first_free_month_v2",
+            "cooky_free_ai_parse_used_v1",
+            "cooky_is_vip",
+            "cooky_vip_plan_name",
+            "cooky_last_billing_type_v1",
+            "cooky_last_vip_tier_v1",
+            "cooky_last_quota_source_v1"
+        ]
+        let ud = UserDefaults.standard
+        for key in keysToReset {
+            ud.removeObject(forKey: key)
+        }
+        ud.set(true, forKey: flagKey)
+    }
+
     /// 开发调试阶段通过 Xcode / devicectl 覆盖安装新包时，自动重置首次教学动画标记，
     /// 保证每次重装后首次打开都能完整验收教学引导（同一安装包二次打开不重复弹出）
     private static func resetFirstRunCoachOnDebugReinstall() {
@@ -91,6 +129,12 @@ struct CookyApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 CloudKitConfigManager.shared.fetchRemoteHTTPConfigIfNeeded()
+                CookyCloudSyncManager.shared.startAutoSync()
+                CookyCloudSyncManager.shared.refreshMonthlyQuotaIfNeeded()
+                Task { await CookyStoreKitManager.shared.refreshEntitlements() }
+                Task { await CookyNotificationManager.shared.refreshAuthorizationStatus() }
+            } else if newPhase == .background {
+                CookyNotificationManager.shared.rescheduleSmartNotifications()
             }
         }
     }

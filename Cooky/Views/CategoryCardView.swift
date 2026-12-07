@@ -103,20 +103,12 @@ public struct CategoryCardView: View {
             .padding(.horizontal, 4)
             .opacity(isExpanded ? 0.0 : 1.0)
             
-            // Titles
-            VStack(spacing: 4) {
-                Text(category.name)
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                    .foregroundColor(.primary)
-                
-                Text(category.subtitle)
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(Color(uiColor: .secondaryLabel))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1)
-            }
-            .padding(.top, 2)
-            .opacity(isExpanded ? 0.0 : 1.0)
+            // Title
+            Text(category.name)
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+                .foregroundColor(.primary)
+                .padding(.top, 2)
+                .opacity(isExpanded ? 0.0 : 1.0)
             
             // Fanned Card Covers with live source anchors
             FannedDeckView(

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="potBodyGrad" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop offset="0%" stop-color="#FA5B35"/>
+      <stop offset="42%" stop-color="#E8421E"/>
+      <stop offset="100%" stop-color="#C42B0C"/>
+    </linearGradient>
+    <linearGradient id="potRimGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FF8C66"/>
+      <stop offset="45%" stop-color="#F75E38"/>
+      <stop offset="100%" stop-color="#DE3D18"/>
+    </linearGradient>
+    <linearGradient id="rimSpecular" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFD4C2" stop-opacity="0.25"/>
+      <stop offset="30%" stop-color="#FFF0E8" stop-opacity="0.88"/>
+      <stop offset="70%" stop-color="#FFF0E8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#FFD4C2" stop-opacity="0.25"/>
+    </linearGradient>
+    <linearGradient id="bodyHighlight" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0%" stop-color="#FFBDA8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#FF9C7D" stop-opacity="0.45"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Main Dutch Oven Pot Body -->
+  <path d="M 186 520 L 838 520 L 838 686 C 838 796 752 878 642 878 L 382 878 C 272 878 186 796 186 686 Z"
+        fill="url(#potBodyGrad)"/>
+
+  <!-- Signature curved specular highlight on left belly -->
+  <path d="M 262 592 L 262 688 C 262 746 300 792 356 806"
+        fill="none" stroke="url(#bodyHighlight)" stroke-width="26" stroke-linecap="round"/>
+
+  <!-- Subtle bottom rim reflection -->
+  <path d="M 382 864 L 642 864"
+        fill="none" stroke="#FF9B7D" stroke-width="6" stroke-linecap="round" opacity="0.28"/>
+
+  <!-- Sculpted Pill Rim -->
+  <rect x="172" y="486" width="680" height="44" rx="22" ry="22" fill="url(#potRimGrad)"/>
+
+  <!-- Crisp top lip sheen -->
+  <rect x="192" y="493" width="640" height="8" rx="4" ry="4" fill="url(#rimSpecular)"/>
+</svg>

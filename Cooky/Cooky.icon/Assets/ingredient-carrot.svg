@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="carrotOuter" cx="38%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFA93B"/>
+      <stop offset="62%" stop-color="#F27E16"/>
+      <stop offset="100%" stop-color="#D45B08"/>
+    </radialGradient>
+    <radialGradient id="carrotInner" cx="45%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#FFD08A"/>
+      <stop offset="100%" stop-color="#F7A748"/>
+    </radialGradient>
+    <radialGradient id="carrotCore" cx="40%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#F5932C"/>
+      <stop offset="100%" stop-color="#DB6E12"/>
+    </radialGradient>
+  </defs>
+
+  <g transform="translate(562, 174)">
+    <!-- Outer slice -->
+    <circle cx="0" cy="0" r="76" fill="url(#carrotOuter)"/>
+    <!-- Inner cortex ring -->
+    <circle cx="0" cy="0" r="46" fill="url(#carrotInner)"/>
+    <!-- Center core -->
+    <circle cx="0" cy="0" r="17" fill="url(#carrotCore)"/>
+    <!-- Top specular highlight arc -->
+    <path d="M -36 -38 C -16 -56 16 -56 36 -38"
+          fill="none" stroke="#FFF1D6" stroke-width="9" stroke-linecap="round" opacity="0.72"/>
+  </g>
+</svg>

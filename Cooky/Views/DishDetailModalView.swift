@@ -3,12 +3,216 @@ import PhotosUI
 import AudioToolbox
 import Combine
 
+public struct CalendarPhotoCardPayload: Equatable {
+    public let id: String
+    public let fileName: String
+    public let title: String
+    public let note: String
+    public let dateLabel: String
+
+    public init(id: String, fileName: String, title: String, note: String, dateLabel: String) {
+        self.id = id
+        self.fileName = fileName
+        self.title = title
+        self.note = note
+        self.dateLabel = dateLabel
+    }
+}
+
+public enum CalendarDeckCardItem: Identifiable, Equatable {
+    case dish(Dish)
+    case photo(CalendarPhotoCardPayload)
+
+    public var id: String {
+        switch self {
+        case .dish(let d): return "dish_\(d.id)"
+        case .photo(let p): return "photo_\(p.id)"
+        }
+    }
+}
+
+public struct OriginalRecipeLinkButton: View {
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    public static func platformInfo(for url: URL) -> (name: String, icon: String, tint: Color) {
+        let host = (url.host ?? "").lowercased()
+        if host.contains("xiaohongshu.com") || host.contains("xhslink.com") || host.contains("xhslink.cn") {
+            return ("小红书", "book.pages.fill", Color(red: 0.96, green: 0.22, blue: 0.32))
+        } else if host.contains("douyin.com") || host.contains("iesdouyin.com") {
+            return ("抖音", "play.rectangle.fill", Color(red: 0.14, green: 0.15, blue: 0.19))
+        } else if host.contains("bilibili.com") || host.contains("b23.tv") || host.contains("bili2233.cn") {
+            return ("B站", "tv.fill", Color(red: 0.95, green: 0.44, blue: 0.59))
+        } else if host.contains("xiachufang.com") {
+            return ("下厨房", "flame.fill", Color(red: 0.89, green: 0.35, blue: 0.21))
+        } else if host.contains("douguo.com") {
+            return ("豆果", "fork.knife", Color(red: 0.94, green: 0.58, blue: 0.14))
+        } else if host.contains("youtube.com") || host.contains("youtu.be") {
+            return ("YouTube", "play.fill", Color(red: 0.90, green: 0.16, blue: 0.16))
+        }
+        return ("原链接", "link", Color(red: 0.28, green: 0.26, blue: 0.23))
+    }
+
+    /// 提取小红书永久 24 位 noteId（兼容 explore / discovery/item / item 路径）
+    public static func extractXiaohongshuNoteId(from urlString: String) -> String? {
+        let lower = urlString.lowercased()
+        guard lower.contains("xiaohongshu.com") else { return nil }
+        let pattern = #"(?:/explore/|/discovery/item/|/item/)([0-9a-fA-F]{24})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)),
+              let range = Range(match.range(at: 1), in: urlString) else {
+            return nil
+        }
+        return String(urlString[range])
+    }
+
+    /// 提取抖音永久视频 ID
+    public static func extractDouyinAwemeId(from urlString: String) -> String? {
+        let lower = urlString.lowercased()
+        guard lower.contains("douyin.com") || lower.contains("iesdouyin.com") else { return nil }
+        let pattern = #"(?:/video/|/note/|modal_id=)(\d{15,22})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)),
+              let range = Range(match.range(at: 1), in: urlString) else {
+            return nil
+        }
+        return String(urlString[range])
+    }
+
+    /// 提取 B 站 BV 号
+    public static func extractBilibiliBvid(from urlString: String) -> String? {
+        let lower = urlString.lowercased()
+        guard lower.contains("bilibili.com") else { return nil }
+        let pattern = #"(BV[0-9A-Za-z]{10})"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: urlString, range: NSRange(urlString.startIndex..., in: urlString)),
+              let range = Range(match.range(at: 1), in: urlString) else {
+            return nil
+        }
+        return String(urlString[range])
+    }
+
+    /// 将带时效签名（如 xsec_token）的链接规整为永久可识别链接
+    public static func canonicalPermanentURLString(from rawURLString: String) -> String {
+        let trimmed = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        if let noteId = extractXiaohongshuNoteId(from: trimmed) {
+            return "https://www.xiaohongshu.com/explore/\(noteId)"
+        }
+        if let awemeId = extractDouyinAwemeId(from: trimmed) {
+            return "https://www.douyin.com/video/\(awemeId)"
+        }
+        if let bvid = extractBilibiliBvid(from: trimmed) {
+            return "https://www.bilibili.com/video/\(bvid)"
+        }
+        return trimmed
+    }
+
+    /// 优先通过原 App 原生深链打开（小红书 xhsdiscover://item/<noteId> 永不过期），未安装时降级为网页打开
+    public static func openSmart(_ url: URL) {
+        let raw = url.absoluteString
+        let deepLink: URL? = {
+            if let noteId = extractXiaohongshuNoteId(from: raw) {
+                return URL(string: "xhsdiscover://item/\(noteId)")
+            }
+            if let awemeId = extractDouyinAwemeId(from: raw) {
+                return URL(string: "snssdk1128://aweme/detail/\(awemeId)")
+            }
+            if let bvid = extractBilibiliBvid(from: raw) {
+                return URL(string: "bilibili://video/\(bvid)")
+            }
+            return nil
+        }()
+        let fallbackURL = URL(string: canonicalPermanentURLString(from: raw)) ?? url
+
+        if let deepLink, UIApplication.shared.canOpenURL(deepLink) {
+            UIApplication.shared.open(deepLink, options: [:]) { success in
+                if !success {
+                    UIApplication.shared.open(fallbackURL, options: [:], completionHandler: nil)
+                }
+            }
+        } else {
+            UIApplication.shared.open(fallbackURL, options: [:], completionHandler: nil)
+        }
+    }
+
+    public var body: some View {
+        let info = Self.platformInfo(for: url)
+        Button(action: {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Self.openSmart(url)
+        }) {
+            HStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(info.tint.opacity(0.13))
+                        .frame(width: 20, height: 20)
+                    Image(systemName: info.icon)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundColor(info.tint)
+                }
+
+                Text("原始菜谱")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Color(red: 0.14, green: 0.14, blue: 0.14))
+
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundColor(Color(red: 0.14, green: 0.14, blue: 0.14).opacity(0.55))
+            }
+            .padding(.leading, 5)
+            .padding(.trailing, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.980, green: 0.976, blue: 0.965),
+                                Color(red: 0.949, green: 0.941, blue: 0.922)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            )
+            .overlay(
+                Capsule()
+                    .stroke(Color.black.opacity(0.08), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
+            .fixedSize()
+        }
+        .buttonStyle(OriginalRecipeScaleButtonStyle())
+    }
+}
+
+private struct OriginalRecipeScaleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.75), value: configuration.isPressed)
+    }
+}
+
 public struct DishDetailModalView: View {
     public let dish: Dish
     public let sourceFrame: CGRect
+    public let deckItems: [CalendarDeckCardItem]
+    public let initialDeckIndex: Int
     public let onLogCooked: ((Dish) -> Void)?
     public let onDishUpdated: ((Dish) -> Void)?
     public let onDismiss: () -> Void
+    
+    // Deck swipe state (日历多卡模式：复用同一 3D 翻转与展开逻辑，仅叠加 1:1 跟手左右带出切换)
+    @State private var currentDeckIndex: Int
+    @State private var deckSwipeOffsetX: CGFloat = 0.0
+    @State private var isHorizontalDeckSwipe: Bool = false
+    @State private var isSettlingDeckSwipe: Bool = false
+    @State private var deckPageStride: CGFloat = UIScreen.main.bounds.width - 14
     
     // Continuous animation progress states:
     // flipProgress: 0.0 = Original DishCard in grid, 1.0 = Floating Preview Card (3D 180° flip)
@@ -40,6 +244,7 @@ public struct DishDetailModalView: View {
     @State private var interactiveFullscreenDrag: CGFloat = 0.0 // delta applied to fullscreenProgress
     @State private var dragTranslation: CGSize = .zero
     @State private var isClosing: Bool = false
+    @State private var softDismissProgress: CGFloat = 0.0
     @State private var hasFlipSettled: Bool = false
     @State private var hasTriggeredHaptic: Bool = false
     @State private var hasLoggedToday: Bool = false
@@ -48,15 +253,38 @@ public struct DishDetailModalView: View {
     public init(
         dish: Dish,
         sourceFrame: CGRect = .zero,
+        deckItems: [CalendarDeckCardItem] = [],
+        initialDeckIndex: Int = 0,
         onLogCooked: ((Dish) -> Void)? = nil,
         onDishUpdated: ((Dish) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.dish = dish
         self.sourceFrame = sourceFrame
+        self.deckItems = deckItems
+        let safeIdx = deckItems.isEmpty ? 0 : min(max(0, initialDeckIndex), deckItems.count - 1)
+        self.initialDeckIndex = safeIdx
+        self._currentDeckIndex = State(initialValue: safeIdx)
         self.onLogCooked = onLogCooked
         self.onDishUpdated = onDishUpdated
         self.onDismiss = onDismiss
+    }
+
+    private var isDeckMode: Bool { !deckItems.isEmpty }
+    private var hasMultipleDeckItems: Bool { deckItems.count > 1 }
+
+    private var activeDish: Dish {
+        if isDeckMode, currentDeckIndex < deckItems.count, case .dish(let d) = deckItems[currentDeckIndex] {
+            return d
+        }
+        return dish
+    }
+
+    private var activePhotoCard: CalendarPhotoCardPayload? {
+        if isDeckMode, currentDeckIndex < deckItems.count, case .photo(let p) = deckItems[currentDeckIndex] {
+            return p
+        }
+        return nil
     }
     
     private var effectiveFlipProgress: CGFloat {
@@ -86,20 +314,73 @@ public struct DishDetailModalView: View {
             ZStack {
                 // Dimmed backdrop that fades with flipProgress and fullscreenProgress
                 Color.black
-                    .opacity(Double(effectiveFlipProgress) * (0.30 + Double(effectiveFullscreenProgress) * 0.18))
+                    .opacity(Double(effectiveFlipProgress) * (0.30 + Double(effectiveFullscreenProgress) * 0.18) * Double(1.0 - softDismissProgress))
                     .ignoresSafeArea()
                     .onTapGesture {
                         triggerBookClose()
                     }
                 
+                // 左右滑动时实时带出的邻卡（左滑从右侧带出下一张，右滑从左侧带出上一张，1:1 物理跟手）
+                if hasMultipleDeckItems && effectiveFullscreenProgress < 0.05 && abs(deckSwipeOffsetX) > 1 {
+                    let stride = max(320, screenSize.width - 14)
+                    let neighborIndex: Int? = deckSwipeOffsetX < 0
+                        ? (currentDeckIndex + 1 < deckItems.count ? currentDeckIndex + 1 : nil)
+                        : (currentDeckIndex - 1 >= 0 ? currentDeckIndex - 1 : nil)
+                    if let nIdx = neighborIndex {
+                        let neighborItem = deckItems[nIdx]
+                        let neighborDish: Dish = {
+                            if case .dish(let d) = neighborItem { return d }
+                            return dish
+                        }()
+                        let neighborPhoto: CalendarPhotoCardPayload? = {
+                            if case .photo(let p) = neighborItem { return p }
+                            return nil
+                        }()
+                        let progress = min(1.0, abs(deckSwipeOffsetX) / stride)
+                        let neighborOffsetX = (deckSwipeOffsetX < 0 ? stride : -stride) + deckSwipeOffsetX
+
+                        TwoSidedFlippingRecipeContainer(
+                            dish: neighborDish,
+                            photoCard: neighborPhoto,
+                            flipProgress: 1.0,
+                            fullscreenProgress: 0.0,
+                            isFullscreenSettled: false,
+                            hasFlipSettled: false,
+                            dragTranslation: CGSize(width: neighborOffsetX, height: 0),
+                            sourceFrame: resolvedSourceFrame,
+                            screenSize: screenSize,
+                            safeTop: safeTop,
+                            safeBottom: safeBottom,
+                            scrollViewBox: RecipeScrollViewBox(),
+                            hasLoggedToday: .constant(false),
+                            scrollOffset: .constant(0),
+                            maxScrollOffset: .constant(680),
+                            isScrollAtTop: .constant(true),
+                            isEnlargingStep: .constant(false),
+                            onLogCooked: nil,
+                            onDishUpdated: nil,
+                            onTapClose: {},
+                            onExpandFullscreen: {}
+                        )
+                        .id("neighbor_\(neighborItem.id)")
+                        .scaleEffect(0.95 + 0.05 * progress)
+                        .opacity(Double(0.86 + 0.14 * progress))
+                        .allowsHitTesting(false)
+                    }
+                }
+
                 // Frame-accurate Two-Sided 3D Book Flip + Fullscreen Expansion View
                 TwoSidedFlippingRecipeContainer(
-                    dish: dish,
+                    dish: activeDish,
+                    photoCard: activePhotoCard,
                     flipProgress: effectiveFlipProgress,
                     fullscreenProgress: effectiveFullscreenProgress,
                     isFullscreenSettled: fullscreenProgress >= 0.98,
                     hasFlipSettled: hasFlipSettled,
-                    dragTranslation: dragTranslation,
+                    dragTranslation: CGSize(
+                        width: dragTranslation.width + deckSwipeOffsetX,
+                        height: dragTranslation.height
+                    ),
                     sourceFrame: resolvedSourceFrame,
                     screenSize: screenSize,
                     safeTop: safeTop,
@@ -116,16 +397,24 @@ public struct DishDetailModalView: View {
                         triggerBookClose()
                     },
                     onExpandFullscreen: {
+                        guard activePhotoCard == nil else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.46, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
                             fullscreenProgress = 1.0
                             interactiveFullscreenDrag = 0.0
                         }
                     }
                 )
+                .id(isDeckMode ? deckItems[currentDeckIndex].id : dish.id)
+                .scaleEffect((1.0 - softDismissProgress * 0.12) * (1.0 - 0.04 * min(1.0, abs(deckSwipeOffsetX) / max(320, screenSize.width - 14))))
+                .offset(y: softDismissProgress * 110)
+                .opacity(Double(1.0 - softDismissProgress))
                 .contentShape(Rectangle())
                 .gesture(unifiedCardDragGesture, including: fullscreenProgress < 0.98 ? .all : .none)
                 .simultaneousGesture(fullscreenCloseGesture, including: fullscreenProgress >= 0.98 ? .all : .none)
+                .onAppear {
+                    deckPageStride = max(320, screenSize.width - 14)
+                }
                 .onChange(of: isScrollAtTop) { wasAtTop, atTop in
                     topSettleTask?.cancel()
                     if !atTop {
@@ -137,11 +426,38 @@ public struct DishDetailModalView: View {
                         }
                         // 等待顶部回弹稳定后再解锁下一次下滑收起，确保向上滚动回顶绝不误触收起
                         topSettleTask = Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 220_000_000)
+                            try? await Task.sleep(nanoseconds: 120_000_000)
                             guard !Task.isCancelled, isScrollAtTop else { return }
                             scrollSettledAtTop = true
                         }
                     }
+                }
+
+                // 日历多张卡片时底部极简页码圆点（仅悬浮态显示，随翻转与全屏自动淡隐）
+                if hasMultipleDeckItems && effectiveFullscreenProgress < 0.15 {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 7) {
+                            HStack(spacing: 5) {
+                                ForEach(0..<deckItems.count, id: \.self) { dotIdx in
+                                    Capsule()
+                                        .fill(dotIdx == currentDeckIndex ? Color.white : Color.white.opacity(0.42))
+                                        .frame(width: dotIdx == currentDeckIndex ? 16 : 6, height: 6)
+                                        .animation(.spring(response: 0.28, dampingFraction: 0.8), value: currentDeckIndex)
+                                }
+                            }
+                            Text("\(currentDeckIndex + 1)/\(deckItems.count)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.95))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(0.42)))
+                        .padding(.bottom, max(24, safeBottom + 14))
+                    }
+                    .opacity(Double(effectiveFlipProgress) * Double(max(0, 1.0 - effectiveFullscreenProgress * 6.0)) * Double(1.0 - softDismissProgress))
+                    .allowsHitTesting(false)
                 }
             }
             .frame(width: screenSize.width, height: screenSize.height)
@@ -187,11 +503,32 @@ public struct DishDetailModalView: View {
                 
                 let dy = value.translation.height
                 let dx = value.translation.width
+
+                // 0. 日历多卡悬浮态：1:1 跟手左右滑并同步带出邻卡，右滑绝不触发收起（仅下滑收起）
+                if isDeckMode && dragStartFullscreen < 0.5 && !isSettlingDeckSwipe {
+                    if !isHorizontalDeckSwipe && abs(dx) > 8 && abs(dx) > abs(dy) * 0.90 {
+                        isHorizontalDeckSwipe = true
+                    }
+                    if isHorizontalDeckSwipe {
+                        interactiveFlipDrag = 0.0
+                        interactiveFullscreenDrag = 0.0
+                        dragTranslation = .zero
+                        let canSwipeLeft = currentDeckIndex < deckItems.count - 1
+                        let canSwipeRight = currentDeckIndex > 0
+                        if (dx < 0 && canSwipeLeft) || (dx > 0 && canSwipeRight) {
+                            deckSwipeOffsetX = dx
+                        } else {
+                            // 边界柔和阻尼
+                            deckSwipeOffsetX = dx * 0.24
+                        }
+                        return
+                    }
+                }
                 
-                // 1. Right swipe gesture:
+                // 1. Right swipe gesture (仅首页单卡模式生效；日历卡片模式仅下滑收起):
                 //    - 手指不离开屏幕：1:1 跟手控制 3D 翻转收起进度
                 //    - 划一下离开屏幕：在 onEnded 中立刻续接完成整套 3D 收起动画
-                if dx > 10 && dx > abs(dy) * 0.85 {
+                if !isDeckMode && dx > 10 && dx > abs(dy) * 0.85 {
                     let swipeRightAmount = dx - 10
                     interactiveFlipDrag = min(0.88, swipeRightAmount / 235.0)
                     dragTranslation = CGSize(width: swipeRightAmount * 0.12, height: 0)
@@ -202,19 +539,12 @@ public struct DishDetailModalView: View {
                 
                 if dragStartFullscreen < 0.5 {
                     // Started in Floating Preview Card mode
-                    if dy < 0 {
-                        // Swiping UP -> smoothly expand floating card to Fullscreen
+                    if dy < 0 && activePhotoCard == nil {
+                        // Swiping UP -> smoothly expand floating card to Fullscreen (pure GPU progress, zero extra state churn)
                         interactiveFlipDrag = 0.0
                         dragTranslation = .zero
                         let expandPull = -dy
                         interactiveFullscreenDrag = min(1.0, expandPull / 190.0)
-                        
-                        // If continuing to drag up after reaching fullscreen, scroll up to maxScrollOffset (strict stop at bottom)
-                        if expandPull > 190 {
-                            scrollOffset = min(maxScrollOffset, (expandPull - 190) * 0.75)
-                        } else {
-                            scrollOffset = 0
-                        }
                     } else if dy > 10 && dy > abs(dx) * 0.85 {
                         // 悬浮态下拉：手指不离屏则 1:1 跟手 3D 翻转，松手快划则在 onEnded 完整收起
                         let pullDownAmount = dy - 10
@@ -270,16 +600,68 @@ public struct DishDetailModalView: View {
                 let dx = value.translation.width
                 let predictedY = value.predictedEndTranslation.height
                 let predictedX = value.predictedEndTranslation.width
+
+                // 0. 日历多卡悬浮态：松手后平滑跟进到整屏位移，落地瞬间无闪烁原子切卡
+                if isHorizontalDeckSwipe {
+                    isHorizontalDeckSwipe = false
+                    let stride = deckPageStride
+                    if (dx < -55 || predictedX < -130) && currentDeckIndex < deckItems.count - 1 {
+                        isSettlingDeckSwipe = true
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            deckSwipeOffsetX = -stride
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.27) {
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                scrollViewBox.scrollView = nil
+                                isScrollAtTop = true
+                                scrollSettledAtTop = true
+                                scrollOffset = 0
+                                fullscreenDragAxis = .undecided
+                                currentDeckIndex = min(deckItems.count - 1, currentDeckIndex + 1)
+                                deckSwipeOffsetX = 0
+                                isSettlingDeckSwipe = false
+                            }
+                        }
+                    } else if (dx > 55 || predictedX > 130) && currentDeckIndex > 0 {
+                        isSettlingDeckSwipe = true
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                            deckSwipeOffsetX = stride
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.27) {
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                scrollViewBox.scrollView = nil
+                                isScrollAtTop = true
+                                scrollSettledAtTop = true
+                                scrollOffset = 0
+                                fullscreenDragAxis = .undecided
+                                currentDeckIndex = max(0, currentDeckIndex - 1)
+                                deckSwipeOffsetX = 0
+                                isSettlingDeckSwipe = false
+                            }
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                            deckSwipeOffsetX = 0
+                        }
+                    }
+                    return
+                }
                 
-                // 1. Right swipe to close: 轻划一下或慢拖过阈值，直接从当前跟手进度完成整套 3D 收起动画
-                if (dx > 52 || predictedX > 95) && dx > abs(dy) * 0.65 {
+                // 1. Right swipe to close (仅首页单卡模式生效；日历卡片模式仅下滑收起):
+                if !isDeckMode && (dx > 52 || predictedX > 95) && dx > abs(dy) * 0.65 {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     triggerBookClose()
                     return
                 }
                 
                 // 右滑未达到关闭阈值：弹簧自然回弹到打开状态
-                if dx > 10 && dx > abs(dy) * 0.72 {
+                if !isDeckMode && dx > 10 && dx > abs(dy) * 0.72 {
                     withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                         interactiveFullscreenDrag = 0.0
                         interactiveFlipDrag = 0.0
@@ -290,14 +672,15 @@ public struct DishDetailModalView: View {
                 }
                 
                 if dragStartFullscreen < 0.5 {
-                    if dy < -32 || predictedY < -85 {
+                    if activePhotoCard == nil && (dy < -32 || predictedY < -85) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+                        isScrollAtTop = true
+                        scrollSettledAtTop = true
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
                             fullscreenProgress = 1.0
                             interactiveFullscreenDrag = 0.0
                             interactiveFlipDrag = 0.0
                             dragTranslation = .zero
-                            scrollOffset = min(maxScrollOffset, scrollOffset)
                         }
                     } else if (dy > 55 || predictedY > 95) && dy > abs(dx) * 0.75 {
                         // 悬浮态下拉轻划一下或慢拖过阈值：直接完成完整 3D 收起动画
@@ -319,9 +702,9 @@ public struct DishDetailModalView: View {
                     if overshootDown > 0 && dragStartScrollOffset <= 1.0 {
                         let isDownwardsDominant = (dy > abs(dx) * 1.1)
                         if isDownwardsDominant && (overshootDown > 58 || predictedY > 95) {
-                            // 顶部再次下滑：轻划一下直接触发完整 3D 收起动画
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            triggerBookClose()
+                            // 全屏顶部首次下滑：先顺滑收回到悬浮原卡片位置，再次下滑才 3D 翻转关闭
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            collapseToFloatingCard()
                         } else {
                             withAnimation(.spring(response: 0.35, dampingFraction: 0.84)) {
                                 interactiveFullscreenDrag = 0.0
@@ -348,9 +731,8 @@ public struct DishDetailModalView: View {
     
     // MARK: - Fullscreen Close Gesture
     // 规则：
-    // 1. 全屏态正常上下滚动：完全交给原生 ScrollView，绝不触发收回；滑到顶部时原生回弹 + 轻触觉提示。
-    // 2. 只有当菜单已经停在顶部时，再次向下滑才会触发收回（手指不离屏 1:1 跟手，划一下离屏直接完整收起）。
-    // 3. 任何滚动位置只要向右滑，均触发收回（手指不离屏 1:1 跟手，划一下离屏直接完整收起）。
+    // 1. ScrollView 禁用顶部回弹（bounces = false），从下方快速滑到顶部时稳稳停在顶部，绝不误收；
+    // 2. 当页面已停在顶部后，再次发起向下滑（或任意位置向右滑），1:1 跟手纯 GPU 缩回悬浮卡片。
     private var fullscreenCloseGesture: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
             .onChanged { value in
@@ -358,35 +740,29 @@ public struct DishDetailModalView: View {
                 let dx = value.translation.width
                 let dy = value.translation.height
                 
-                // 单次手势只判定一次方向并锁定，绝不在中途误切模式
+                // 单次手势只判定一次方向并锁定：未在顶部开始的下滑永远属于 normalScroll，滑到顶后再次下滑才收成卡片
                 if fullscreenDragAxis == .undecided {
                     guard hypot(dx, dy) >= 8 else { return }
                     let atTopNow: Bool
-                    if let sv = scrollViewBox.scrollView {
+                    if let sv = scrollViewBox.scrollView, sv.window != nil {
                         let topOffset = sv.contentOffset.y + sv.adjustedContentInset.top
                         atTopNow = (topOffset <= 2.0) && !sv.isDecelerating
                     } else {
-                        atTopNow = isScrollAtTop
+                        // 必须以真实活体 UIScrollView 偏移为准，未绑定前绝不误判为在顶部
+                        atTopNow = false
                     }
-                    let canPullDownToClose = atTopNow && scrollSettledAtTop
                     
-                    if dx > 8 && dx > abs(dy) * 1.15 {
+                    if dx > 10 && dx > abs(dy) * 1.25 {
                         fullscreenDragAxis = .rightSwipe
                         if let sv = scrollViewBox.scrollView {
-                            // 立刻优雅取消 UIScrollView 本次拖拽手势，避免其在 3D 旋转变换中计算逆矩阵触发 CALayer NaN 闪退
                             sv.panGestureRecognizer.isEnabled = false
                             sv.panGestureRecognizer.isEnabled = true
                         }
-                    } else if canPullDownToClose && dy > 8 && dy > abs(dx) * 1.15 {
+                    } else if atTopNow && scrollSettledAtTop && dy > 8 && dy > abs(dx) * 1.15 {
                         fullscreenDragAxis = .topPullDown
                         if let sv = scrollViewBox.scrollView {
-                            // 立刻取消 UIScrollView 本次竖向拖拽，防止 3D 翻转经过 90° 奇异矩阵时 UIScrollView._updatePanGesture 触发 NaN 闪退
                             sv.panGestureRecognizer.isEnabled = false
                             sv.panGestureRecognizer.isEnabled = true
-                            let topY = -sv.adjustedContentInset.top
-                            if sv.contentOffset.y < topY {
-                                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: topY), animated: false)
-                            }
                         }
                     } else {
                         fullscreenDragAxis = .normalScroll
@@ -397,14 +773,16 @@ public struct DishDetailModalView: View {
                 case .undecided, .normalScroll:
                     return
                 case .rightSwipe:
-                    let pull = max(0, dx - 8)
-                    interactiveFullscreenDrag = -min(1.0, pull / 160.0)
-                    interactiveFlipDrag = min(0.88, max(0, pull - 18.0) / 245.0)
-                    dragTranslation = CGSize(width: pull * 0.12, height: 0)
+                    // 仅跟手缩回悬浮卡片（纯 GPU 缩放，零 3D 旋转、零卡顿）
+                    let pull = max(0, dx - 10)
+                    interactiveFullscreenDrag = -min(1.0, pull / 190.0)
+                    interactiveFlipDrag = 0.0
+                    dragTranslation = .zero
                 case .topPullDown:
+                    // 顶部再次下滑：跟手纯 GPU 缩回悬浮卡片
                     let pull = max(0, dy - 8)
-                    interactiveFullscreenDrag = -min(1.0, pull / 185.0)
-                    interactiveFlipDrag = min(0.88, max(0, pull - 24.0) / 280.0)
+                    interactiveFullscreenDrag = -min(1.0, pull / 200.0)
+                    interactiveFlipDrag = 0.0
                     dragTranslation = .zero
                 }
             }
@@ -420,24 +798,22 @@ public struct DishDetailModalView: View {
 
                 switch axis {
                 case .rightSwipe:
-                    // 快速划一下离屏（predictedX 大）或慢拖超过阈值 -> 立即续接完成整套 3D 收起动画
-                    if dx > 52 || predictedX > 85 {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        triggerBookClose()
+                    if dx > 52 || predictedX > 90 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        collapseToFloatingCard()
                     } else {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
                             interactiveFullscreenDrag = 0.0
                             interactiveFlipDrag = 0.0
                             dragTranslation = .zero
                         }
                     }
                 case .topPullDown:
-                    // 顶部再次下滑：快速轻划离屏或慢拖超过阈值 -> 立即续接完成整套 3D 收起动画
-                    if dy > 62 || predictedY > 90 {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        triggerBookClose()
+                    if dy > 52 || predictedY > 90 {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        collapseToFloatingCard()
                     } else {
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
                             interactiveFullscreenDrag = 0.0
                             interactiveFlipDrag = 0.0
                             dragTranslation = .zero
@@ -445,7 +821,7 @@ public struct DishDetailModalView: View {
                     }
                 case .undecided, .normalScroll:
                     if interactiveFullscreenDrag != 0 || interactiveFlipDrag != 0 || dragTranslation != .zero {
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
                             interactiveFullscreenDrag = 0.0
                             interactiveFlipDrag = 0.0
                             dragTranslation = .zero
@@ -455,22 +831,50 @@ public struct DishDetailModalView: View {
             }
     }
 
-    // MARK: - Trigger 3D Book-Close Flip Back to Original Card
-    private func triggerBookClose() {
-        guard !isClosing else { return }
-        isClosing = true
-        
-        withAnimation(.spring(response: 0.62, dampingFraction: 0.86)) {
+    /// 第一段收回：从全屏顺滑收回到悬浮原卡片位置（此时可左右滑切卡，再次下滑才 3D 翻转关闭）
+    private func collapseToFloatingCard() {
+        if let sv = scrollViewBox.scrollView {
+            let topY = -sv.adjustedContentInset.top
+            if sv.contentOffset.y > topY + 1 {
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: topY), animated: false)
+            }
+        }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
             fullscreenProgress = 0.0
             interactiveFullscreenDrag = 0.0
             interactiveFlipDrag = 0.0
             dragTranslation = .zero
-            scrollOffset = 0.0
-            flipProgress = 0.0
+            scrollOffset = 0
         }
-        
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
-            onDismiss()
+    }
+
+    // MARK: - Trigger 3D Book-Close Flip Back to Original Card
+    private func triggerBookClose() {
+        guard !isClosing else { return }
+        isClosing = true
+
+        let hasRealSourceCard = (sourceFrame.width > 10 && sourceFrame.height > 10)
+        if hasRealSourceCard {
+            withAnimation(.spring(response: 0.62, dampingFraction: 0.86)) {
+                fullscreenProgress = 0.0
+                interactiveFullscreenDrag = 0.0
+                interactiveFlipDrag = 0.0
+                dragTranslation = .zero
+                scrollOffset = 0.0
+                flipProgress = 0.0
+            }
+            
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
+                onDismiss()
+            }
+        } else {
+            // 从推送/深链打开（无原位卡片）：优雅下滑 + 轻缩放 + 渐隐收起，避免凭空消失
+            withAnimation(.easeOut(duration: 0.28)) {
+                softDismissProgress = 1.0
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.29) {
+                onDismiss()
+            }
         }
     }
 }
@@ -478,6 +882,7 @@ public struct DishDetailModalView: View {
 // MARK: - Animatable Two-Sided 3D Flip + Fullscreen Morph Container
 private struct TwoSidedFlippingRecipeContainer: View, Animatable {
     let dish: Dish
+    let photoCard: CalendarPhotoCardPayload?
     var flipProgress: CGFloat       // 0.0 = Grid Card (Front), 1.0 = Floating Card (Back)
     var fullscreenProgress: CGFloat // 0.0 = Floating Card, 1.0 = Fullscreen Sheet
     let isFullscreenSettled: Bool
@@ -511,6 +916,9 @@ private struct TwoSidedFlippingRecipeContainer: View, Animatable {
     }
     
     private func computedFloatingHeight(floatingWidth: CGFloat) -> CGFloat {
+        if photoCard != nil {
+            return min(screenSize.height * 0.70, 560)
+        }
         let tileWidth = max(56, (floatingWidth - 44 - 30) / 4.0)
         let tileRowHeight = tileWidth + 37.0
         let mainCount = dish.mainIngredientItems.count
@@ -533,12 +941,23 @@ private struct TwoSidedFlippingRecipeContainer: View, Animatable {
         let p = max(0.0, min(1.0, flipProgress))
         let f = max(0.0, min(1.0, fullscreenProgress))
         
-        // Floating Preview Card target rect — 根据主料与辅料实际行数自适应高度（辅料最多显示 2 行，底部留白始终一致）
-        let floatingWidth = min(368, screenSize.width - 28)
-        let floatingHeight = computedFloatingHeight(floatingWidth: floatingWidth)
+        // Floating Preview Card target rect — iPhone 保持原尺寸不变；iPad 按 76% 宽、~80% 高大比例居中展示
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let floatingWidth: CGFloat = isPad
+            ? min(640, screenSize.width * 0.76)
+            : min(368, screenSize.width - 28)
+        let floatingHeight: CGFloat = {
+            if isPad {
+                if photoCard != nil {
+                    return min(screenSize.height * 0.76, floatingWidth * 1.25)
+                }
+                return min(screenSize.height * 0.80, max(floatingWidth * 1.40, computedFloatingHeight(floatingWidth: floatingWidth)))
+            }
+            return computedFloatingHeight(floatingWidth: floatingWidth)
+        }()
         let floatingRect = CGRect(
             x: (screenSize.width - floatingWidth) / 2.0,
-            y: (screenSize.height - floatingHeight) / 2.0 + 4,
+            y: (screenSize.height - floatingHeight) / 2.0 + (isPad ? 0 : 4),
             width: floatingWidth,
             height: floatingHeight
         )
@@ -577,75 +996,186 @@ private struct TwoSidedFlippingRecipeContainer: View, Animatable {
         let midFlipIntensity = sin(Double(p) * .pi) * Double(1.0 - f)
         let xTiltDegrees: Double = -6.0 * midFlipIntensity
         
-        // 当完全展开全屏时，不渲染沉重的大模糊阴影以极大提升滑动帧率（从 40fps 提升到 120fps）
-        let shadowOpacity = 0.18 * Double(p) * max(0.0, 1.0 - Double(f))
-        let shadowRadius: CGFloat = (f >= 0.95) ? 0 : 26
+        // 当完全展开全屏或过渡缩放中，控制阴影轻量渲染以保持 120fps 丝滑
+        let shadowOpacity = 0.16 * Double(p) * max(0.0, 1.0 - Double(f))
+        let shadowRadius: CGFloat = (f >= 0.08) ? 0 : 18
         
-        // 关键性能优化：
-        // 1. 正反两面从第 0 帧即同时常驻 ZStack，仅靠 opacity 在 p=0.5 切换，彻底消除翻转中段瞬时重建整棵视图树的卡顿！
-        // 2. 翻转期间（f == 0）背面布局尺寸恒定为 floatingRect.size，仅通过 GPU scaleEffect 缩放过渡，零逐帧重新布局！
-        let backLayoutWidth = lerp(floatingRect.width, fullscreenRect.width, f)
-        let backLayoutHeight = lerp(floatingRect.height, fullscreenRect.height, f)
-        let backScaleX = currentWidth / max(1.0, backLayoutWidth)
-        let backScaleY = currentHeight / max(1.0, backLayoutHeight)
+        // 关键性能优化（120fps ProMotion 真正零重排）：
+        // 1. 正反两面常驻 ZStack，仅靠 opacity 在 p=0.5 切换，零视图重建尖峰；
+        // 2. 背面食谱容器尺寸恒定为 fullscreenRect (width × height)，展开全屏 ↔ 收回悬浮卡全程
+        //    不改内部 ScrollView / LazyVGrid / 封面图高度，仅用纯 GPU 均匀缩放 + 顶部圆角蒙版裁剪，
+        //    彻底消除 UIScrollView 帧级重排与回弹抖动！
+        let backLayoutWidth = fullscreenRect.width
+        let backLayoutHeight: CGFloat = (photoCard != nil)
+            ? (floatingRect.height / max(0.01, floatingRect.width / max(1.0, fullscreenRect.width)))
+            : fullscreenRect.height
+        let uniformScale = currentWidth / max(1.0, backLayoutWidth)
+        let visibleMaskHeight = min(backLayoutHeight, currentHeight / max(0.01, uniformScale))
+        let unscaledCornerRadius = currentCornerRadius / max(0.01, uniformScale)
+        let maskCenterShiftY = (backLayoutHeight - visibleMaskHeight) * 0.5 * uniformScale
         let frontBaseWidth = max(1.0, sourceFrame.width)
         let frontBaseHeight = max(1.0, sourceFrame.height)
         let frontScaleX = currentWidth / frontBaseWidth
         let frontScaleY = currentHeight / frontBaseHeight
         
         ZStack {
-            // Front Face: 纯净原始封面照片（无文字/标签叠加，翻转展开与收回原位都干净利落）
-            DishImageView(dish.imageName)
-                .scaledToFill()
-                .frame(width: frontBaseWidth, height: frontBaseHeight)
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: sourceCornerRadius, style: .continuous))
-                .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
-                .scaleEffect(x: frontScaleX, y: frontScaleY)
-                .opacity(isShowingFrontFace ? 1.0 : 0.0)
+            // Front Face: 与网格菜谱卡片像素级一致（封面图 + 底部渐变遮罩与标题元数据直接绑定在正面，翻转展开/收回全程无缝零延时）
+            ZStack(alignment: .bottom) {
+                DishImageView(photoCard?.fileName ?? dish.imageName)
+                    .scaledToFill()
+                    .frame(width: frontBaseWidth, height: frontBaseHeight)
+                    .clipped()
+                
+                if !isCircularSource && photoCard == nil {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.35),
+                            .init(color: Color.black.opacity(0.35), location: 0.65),
+                            .init(color: Color.black.opacity(0.85), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(width: frontBaseWidth, height: frontBaseHeight)
+                    
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(dish.name)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        
+                        HStack(spacing: 6) {
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text(dish.shortTime)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text("·")
+                                .font(.system(size: 10, weight: .bold))
+                                .opacity(0.65)
+                            Text("\(dish.caloriesNumber)大卡")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text("·")
+                                .font(.system(size: 10, weight: .bold))
+                                .opacity(0.65)
+                            Text(dish.difficulty)
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(Color.white.opacity(0.88))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.bottom, 12)
+                }
+            }
+            .frame(width: frontBaseWidth, height: frontBaseHeight)
+            .clipShape(RoundedRectangle(cornerRadius: sourceCornerRadius, style: .continuous))
+            .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+            .scaleEffect(x: frontScaleX, y: frontScaleY)
+            .opacity(isShowingFrontFace ? 1.0 : 0.0)
+            .allowsHitTesting(false)
+            
+            // 轻量化卡片底板与阴影（与重型 ScrollView 解耦，避免阴影逐帧重绘）
+            RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
+                .fill(Color(uiColor: .systemBackground))
+                .shadow(
+                    color: Color.black.opacity(shadowOpacity),
+                    radius: shadowRadius,
+                    x: 0,
+                    y: 12
+                )
+                .frame(width: currentWidth, height: currentHeight)
+                .opacity(isShowingFrontFace ? 0.0 : 1.0)
                 .allowsHitTesting(false)
             
-            // Back Face (Recipe Detail Card) — 恒定目标尺寸 + GPU 缩放，预挂载零尖峰
-            RecipeCleanWhiteBackFaceView(
-                dish: dish,
-                fullscreenProgress: f,
-                isFullscreenSettled: isFullscreenSettled,
-                hasFlipSettled: hasFlipSettled,
-                containerWidth: backLayoutWidth,
-                containerHeight: backLayoutHeight,
-                cornerRadius: currentCornerRadius,
-                safeTop: safeTop,
-                safeBottom: safeBottom,
-                scrollViewBox: scrollViewBox,
-                hasLoggedToday: $hasLoggedToday,
-                scrollOffset: $scrollOffset,
-                maxScrollOffset: $maxScrollOffset,
-                isScrollAtTop: $isScrollAtTop,
-                isEnlargingStep: $isEnlargingStep,
-                onLogCooked: onLogCooked,
-                onDishUpdated: onDishUpdated,
-                onTapClose: onTapClose,
-                onExpandFullscreen: onExpandFullscreen
-            )
-            .frame(width: backLayoutWidth, height: backLayoutHeight)
-            .clipShape(RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous))
-            .background(
-                RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
-                    .fill(Color(uiColor: .systemBackground))
-                    .shadow(
-                        color: Color.black.opacity(shadowOpacity),
-                        radius: shadowRadius,
-                        x: 0,
-                        y: 12
+            // Back Face (Recipe Detail Card 或 同容器照片卡) — 恒定全屏尺寸 + 纯 GPU 缩放与顶部蒙版
+            Group {
+                if let photo = photoCard {
+                    VStack(spacing: 0) {
+                        DishImageView(photo.fileName)
+                            .scaledToFill()
+                            .frame(width: backLayoutWidth, height: backLayoutHeight * 0.76)
+                            .clipped()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(photo.title)
+                                .font(.system(size: 24, weight: .heavy, design: .serif))
+                                .foregroundColor(Color(red: 0.12, green: 0.12, blue: 0.12))
+                                .lineLimit(1)
+
+                            Text(photo.note)
+                                .font(.system(size: 13.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+
+                            Spacer(minLength: 4)
+
+                            HStack(spacing: 8) {
+                                Label(photo.dateLabel, systemImage: "calendar")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+
+                                Label("美食随手拍", systemImage: "camera")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(Color(red: 0.16, green: 0.55, blue: 0.35))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Color(red: 0.16, green: 0.55, blue: 0.35).opacity(0.10)))
+
+                                Spacer()
+                            }
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 18)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .background(Color(uiColor: .systemBackground))
+                } else {
+                    RecipeCleanWhiteBackFaceView(
+                        dish: dish,
+                        fullscreenProgress: f,
+                        isFullscreenSettled: isFullscreenSettled,
+                        hasFlipSettled: hasFlipSettled,
+                        containerWidth: backLayoutWidth,
+                        containerHeight: backLayoutHeight,
+                        cornerRadius: currentCornerRadius,
+                        safeTop: safeTop,
+                        safeBottom: safeBottom,
+                        scrollViewBox: scrollViewBox,
+                        hasLoggedToday: $hasLoggedToday,
+                        scrollOffset: $scrollOffset,
+                        maxScrollOffset: $maxScrollOffset,
+                        isScrollAtTop: $isScrollAtTop,
+                        isEnlargingStep: $isEnlargingStep,
+                        onLogCooked: onLogCooked,
+                        onDishUpdated: onDishUpdated,
+                        onTapClose: onTapClose,
+                        onExpandFullscreen: onExpandFullscreen
                     )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
-                    .stroke(Color(uiColor: .separator).opacity(0.35), lineWidth: 1.0)
-            )
-            .scaleEffect(x: backScaleX, y: backScaleY)
+                }
+            }
+            .frame(width: backLayoutWidth, height: backLayoutHeight)
+            .mask(alignment: .top) {
+                RoundedRectangle(cornerRadius: unscaledCornerRadius, style: .continuous)
+                    .frame(width: backLayoutWidth, height: visibleMaskHeight)
+            }
+            .scaleEffect(x: uniformScale, y: uniformScale)
+            .offset(y: maskCenterShiftY)
             .opacity(isShowingFrontFace ? 0.0 : 1.0)
             .allowsHitTesting(!isShowingFrontFace)
+            
+            // 卡片外描边（纯轻量矢量，紧贴当前可见区域）
+            RoundedRectangle(cornerRadius: currentCornerRadius, style: .continuous)
+                .stroke(Color(uiColor: .separator).opacity(0.35 * Double(1.0 - f)), lineWidth: 1.0)
+                .frame(width: currentWidth, height: currentHeight)
+                .opacity(isShowingFrontFace ? 0.0 : 1.0)
+                .allowsHitTesting(false)
         }
         .rotation3DEffect(
             .degrees(abs(yRotationDegrees) < 0.05 ? 0 : yRotationDegrees),
@@ -661,6 +1191,89 @@ private struct TwoSidedFlippingRecipeContainer: View, Animatable {
         )
         .position(x: currentMidX, y: currentMidY)
         .offset(dragTranslation)
+    }
+}
+
+// MARK: - Fullscreen Original Cover Image Viewer (待入库与菜谱详情共用，点击封面查看完整原图)
+public struct CoverImagePreviewPayload: Identifiable {
+    public let id = UUID()
+    public let image: UIImage
+    public init(image: UIImage) {
+        self.image = image
+    }
+}
+
+public struct FullscreenCoverImageViewer: View {
+    public let uiImage: UIImage
+    public let onClose: () -> Void
+    
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    
+    public init(uiImage: UIImage, onClose: @escaping () -> Void) {
+        self.uiImage = uiImage
+        self.onClose = onClose
+    }
+    
+    public var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black
+                .ignoresSafeArea()
+                .onTapGesture {
+                    onClose()
+                }
+            
+            GeometryReader { geo in
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = max(1.0, min(4.0, lastScale * value))
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                                if scale < 1.05 {
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                        scale = 1.0
+                                        lastScale = 1.0
+                                    }
+                                }
+                            }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                            if scale > 1.1 {
+                                scale = 1.0
+                                lastScale = 1.0
+                            } else {
+                                scale = 2.2
+                                lastScale = 2.2
+                            }
+                        }
+                    }
+                    .onTapGesture {
+                        onClose()
+                    }
+            }
+            .ignoresSafeArea()
+            
+            Button(action: {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onClose()
+            }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.white.opacity(0.18)))
+            }
+            .padding(.top, 14)
+            .padding(.trailing, 18)
+        }
     }
 }
 
@@ -703,6 +1316,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
     
     @State private var showShareSheet: Bool = false
     @State private var showEditSheet: Bool = false
+    @State private var showFullscreenCoverImage: Bool = false
     @State private var activeStepGalleryIndex: Int? = nil
     @State private var cookingOverlayProgress: CGFloat = 0.0
     @State private var isClosingCookingOverlay: Bool = false
@@ -718,7 +1332,6 @@ private struct RecipeCleanWhiteBackFaceView: View {
     @State private var timerLabel: String = "烹饪计时"
     @State private var pickerMinutes: Int = 5
     @State private var pickerSeconds: Int = 0
-    private let cookingTimerTick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     
     private var shareItems: [Any] {
         let text = """
@@ -754,8 +1367,10 @@ private struct RecipeCleanWhiteBackFaceView: View {
     var body: some View {
         let effectiveSafeTop = max(54, safeTop)
         let effectiveSafeBottom = max(24, safeBottom)
-        let topControlsTopPadding = lerp(14, effectiveSafeTop + 4, fullscreenProgress)
-        let plateDiameter = lerp(184, 236, fullscreenProgress)
+        // 恒定封面高度与内边距，避免上滑全屏/下滑收卡期间触发 ScrollView 每帧布局重算
+        let heroHeight: CGFloat = 276
+        let topControlsOffsetY = lerp(0, effectiveSafeTop - 10, fullscreenProgress)
+        let belowFoldOpacity = Double(min(1.0, max(0.0, (fullscreenProgress - 0.02) / 0.16)))
         
         ZStack(alignment: .top) {
             // 1. Pure White Background (保持白色和首页一致)
@@ -764,7 +1379,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
             // Native 120Hz ScrollView (zero SwiftUI per-frame re-render, native tap-vs-scroll disambiguation)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    RecipeScrollViewIntrospector(box: scrollViewBox)
+                    RecipeScrollViewIntrospector(box: scrollViewBox, dishId: dish.id)
                         .frame(width: 0, height: 0)
                     GeometryReader { topGeo in
                         Color.clear
@@ -774,10 +1389,32 @@ private struct RecipeCleanWhiteBackFaceView: View {
                             )
                     }
                     .frame(height: 0)
-                    // 1. Top Ceramic Plate with Dish Main Image (主图统一放在最上面的盘子里)
+                    // 1. Full-Bleed Edge-to-Edge Hero Dish Image (铺满卡片顶部的大图封面)
                     ZStack(alignment: .top) {
-                        // Top-right Edit & Share Buttons flanking the plate
-                        HStack(spacing: 10) {
+                        DishImageView(dish.imageName)
+                            .scaledToFill()
+                            .frame(width: containerWidth, height: heroHeight)
+                            .clipped()
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showFullscreenCoverImage = true
+                                if dish.isAIGenerated {
+                                    triggerAIDisclaimer()
+                                }
+                            }
+                        
+                        // 顶部轻柔渐变保护层，确保右上角按钮在任意浅色美食图上都清晰可读
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.28), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 84 + effectiveSafeTop)
+                        .allowsHitTesting(false)
+                        
+                        // 顶部右侧编辑与分享按钮（纯 GPU offset 避让灵动岛，零布局重排）
+                        HStack(alignment: .center, spacing: 10) {
                             Spacer()
                             
                             // Edit Recipe Button (编辑食谱封面、配料与全部流程)
@@ -786,12 +1423,12 @@ private struct RecipeCleanWhiteBackFaceView: View {
                                 showEditSheet = true
                             }) {
                                 Image(systemName: "pencil")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 14.5, weight: .bold))
                                     .foregroundColor(.white)
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: 38, height: 38)
                                     .background(
                                         Circle()
-                                            .fill(Color(red: 0.18, green: 0.18, blue: 0.20))
+                                            .fill(Color.black.opacity(0.46))
                                     )
                                     .shadow(color: Color.black.opacity(0.18), radius: 5, y: 2)
                             }
@@ -807,126 +1444,106 @@ private struct RecipeCleanWhiteBackFaceView: View {
                                 showShareSheet = true
                             }) {
                                 Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 15, weight: .bold))
+                                    .font(.system(size: 14.5, weight: .bold))
                                     .foregroundColor(.white)
                                     .offset(y: -1) // Optical alignment for SF Symbol
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: 38, height: 38)
                                     .background(
                                         Circle()
-                                            .fill(Color(red: 0.18, green: 0.18, blue: 0.20))
+                                            .fill(Color.black.opacity(0.46))
                                     )
                                     .shadow(color: Color.black.opacity(0.18), radius: 5, y: 2)
                             }
                             .buttonStyle(SpringyBadgeButtonStyle())
                         }
-                        .padding(.horizontal, 22)
-                        .padding(.top, topControlsTopPadding)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .offset(y: topControlsOffsetY)
                         .zIndex(5)
                         
-                        // Centered Ceramic Plate overlapping top edge
-                        ZStack(alignment: .bottom) {
-                            CeramicPlateHeroImage(
-                                imageName: dish.imageName,
-                                diameter: plateDiameter
-                            )
-                            
-                            if dish.isAIGenerated {
-                                Button(action: {
-                                    triggerAIDisclaimer()
-                                }) {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "sparkles")
-                                            .font(.system(size: 10, weight: .bold))
-                                        Text("AI 生成")
-                                            .font(.system(size: 11, weight: .bold))
+                        // 右下角 AI 生成标识与提示
+                        if dish.isAIGenerated {
+                            VStack {
+                                Spacer()
+                                HStack {
+                                    Spacer()
+                                    if showAIDisclaimer {
+                                        Text("AI 根据画面推演制作流程，可能包含误差")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(Capsule().fill(Color.black.opacity(0.76)))
+                                            .transition(.opacity)
+                                    } else {
+                                        Button(action: {
+                                            triggerAIDisclaimer()
+                                        }) {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "sparkles")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                Text("AI 生成")
+                                                    .font(.system(size: 11, weight: .bold))
+                                            }
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(Capsule().fill(Color.black.opacity(0.56)))
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.black.opacity(0.68))
-                                    )
-                                    .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
                                 }
-                                .buttonStyle(.plain)
-                                .offset(x: plateDiameter * 0.28, y: -12)
-                                .zIndex(6)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 12)
                             }
-                            
-                            if showAIDisclaimer {
-                                Text("AI 根据画面推演制作流程，可能包含误差")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.black.opacity(0.78))
-                                    )
-                                    .shadow(color: Color.black.opacity(0.22), radius: 8, y: 3)
-                                    .padding(.bottom, 18)
-                                    .transition(.opacity)
-                                    .zIndex(8)
-                                    .allowsHitTesting(false)
-                            }
+                            .zIndex(6)
                         }
-                        .contentShape(Circle())
-                        .onTapGesture {
-                            if dish.isAIGenerated {
-                                triggerAIDisclaimer()
-                            }
-                        }
-                        .offset(y: lerp(-24, effectiveSafeTop - 34, fullscreenProgress))
                     }
-                    .frame(height: plateDiameter + lerp(-12, effectiveSafeTop - 20, fullscreenProgress))
+                    .frame(width: containerWidth, height: heroHeight)
+                    .padding(.bottom, 18)
                     
-                    // 2. Dish Title & Optional Original Recipe Link
-                    VStack(alignment: .leading, spacing: 6) {
+                    // 2. Dish Title & Right-Aligned Original Recipe Link
+                    HStack(alignment: .center, spacing: 12) {
                         Text(dish.name)
                             .font(.system(size: 26, weight: .heavy, design: .serif))
                             .foregroundColor(titleColor)
                             .tracking(0.3)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: false, vertical: true)
+                        
+                        Spacer(minLength: 6)
                         
                         if let originalURL = dish.extractedSourceURL {
-                            Button(action: {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                UIApplication.shared.open(originalURL, options: [:], completionHandler: nil)
-                            }) {
-                                HStack(spacing: 4) {
-                                    Text("查看原始菜谱")
-                                        .font(.system(size: 13, weight: .semibold))
-                                    Image(systemName: "arrow.up.right")
-                                        .font(.system(size: 11, weight: .bold))
-                                }
-                                .foregroundColor(titleColor.opacity(0.75))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
+                            OriginalRecipeLinkButton(url: originalURL)
+                        } else if dish.isPreset {
+                            Text("预置")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(Color(red: 0.72, green: 0.45, blue: 0.18))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
                                 .background(
                                     Capsule()
-                                        .fill(Color.black.opacity(0.055))
+                                        .fill(Color(red: 0.95, green: 0.65, blue: 0.35).opacity(0.16))
                                 )
-                            }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 22)
                     .padding(.top, 8)
                     
-                    // 3. 4-Column Metrics Row (难度 / 时间 / 食材数量 / 付量流量)
+                    // 3. 4-Column Metrics Row (难度 / 时间 / 食材数量 / 热量卡路里)
                     HStack(spacing: 0) {
-                        metricColumn(label: "难度", value: dish.difficultyEnglish)
+                        metricColumn(label: "难度", value: dish.difficulty)
                         metricColumn(label: "时间", value: dish.shortTime)
                         metricColumn(label: "食材数量", value: "\(dish.totalIngredientCount)")
                         metricColumn(label: "热量卡路里", value: dish.caloriesNumber)
                     }
                     .padding(.horizontal, 22)
-                    .padding(.top, lerp(12, 16, fullscreenProgress))
-                    .padding(.bottom, lerp(12, 16, fullscreenProgress))
+                    .padding(.top, 14)
+                    .padding(.bottom, 14)
                     
-                    // 4. Section: 主料、辅料（悬浮小卡片展示到此处，可完整容纳两行辅料）、调料（展开全屏后展示）
-                    VStack(alignment: .leading, spacing: lerp(14, 18, fullscreenProgress)) {
+                    // 4. Section: 主料、辅料、调料（翻转落地后静默预挂载，上滑全屏/收卡全程零挂载销毁）
+                    VStack(alignment: .leading, spacing: 16) {
                         // (1) 主料 (4列方图平铺，无外框留白，文字在下方)
                         if !dish.mainIngredientItems.isEmpty {
                             VStack(alignment: .leading, spacing: 10) {
@@ -948,9 +1565,9 @@ private struct RecipeCleanWhiteBackFaceView: View {
                             }
                         }
                         
-                        // (2) 辅料 (4列方图平铺，悬浮小卡片按实际行数自适应，最多显示 2 行即 8 项；展开全屏后显示全部)
+                        // (2) 辅料 (翻转落地后即预挂载完整列表，悬浮态由外层圆角蒙版自然裁剪，零动效期列表突变)
                         if !dish.auxiliaryIngredientItems.isEmpty {
-                            let visibleAuxItems = fullscreenProgress > 0.05
+                            let visibleAuxItems = hasFlipSettled
                                 ? dish.auxiliaryIngredientItems
                                 : Array(dish.auxiliaryIngredientItems.prefix(8))
                             VStack(alignment: .leading, spacing: 10) {
@@ -974,8 +1591,8 @@ private struct RecipeCleanWhiteBackFaceView: View {
                             }
                         }
                         
-                        // (3) 调料（展开全屏时呈现，悬浮小卡片不露出半截调料）
-                        if fullscreenProgress > 0.05, !dish.seasoningItems.isEmpty {
+                        // (3) 调料（翻转落地后静默预挂载，仅用纯 GPU opacity 淡入淡出，彻底消除展开/收起卡顿）
+                        if hasFlipSettled, !dish.seasoningItems.isEmpty {
                             let orderedSeasonings = RecipeSectionStyle.sortedByStepOrder(
                                 dish.seasoningItems,
                                 name: { $0.name },
@@ -1034,12 +1651,13 @@ private struct RecipeCleanWhiteBackFaceView: View {
                                     }
                                 }
                             }
+                            .opacity(belowFoldOpacity)
                         }
                     }
                     .padding(.horizontal, 22)
                     
-                    // 5. Section: Steps (展开全屏时呈现，悬浮小卡片只展示至主料与辅料)
-                    if fullscreenProgress > 0.05 {
+                    // 5. Section: Steps (翻转落地后静默预挂载，仅用纯 GPU opacity 淡入淡出，彻底消除展开/收起抖动)
+                    if hasFlipSettled {
                     VStack(alignment: .leading, spacing: 16) {
                         Text("Steps")
                             .font(.system(size: 22, weight: .heavy, design: .serif))
@@ -1169,6 +1787,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
                     }
                     .padding(.horizontal, 22)
                     .padding(.top, 22)
+                    .opacity(belowFoldOpacity)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -1203,8 +1822,9 @@ private struct RecipeCleanWhiteBackFaceView: View {
                     ingredientNames: dishAllIngredientNames,
                     initialStepIndex: initialStep,
                     containerWidth: containerWidth,
-                    safeTop: safeTop,
-                    safeBottom: safeBottom,
+                    safeTop: effectiveSafeTop,
+                    safeBottom: effectiveSafeBottom,
+                    usesSystemSafeArea: false,
                     onClose: {
                         closeCookingMode()
                     }
@@ -1219,8 +1839,18 @@ private struct RecipeCleanWhiteBackFaceView: View {
         .onChange(of: activeStepGalleryIndex != nil) { _, isEnlarged in
             isEnlargingStep = isEnlarged
         }
+        .fullScreenCover(isPresented: $showFullscreenCoverImage) {
+            if let uiImg = DishImageLoader.uiImage(for: dish.imageName) ?? UIImage(named: dish.imageName) {
+                FullscreenCoverImageViewer(uiImage: uiImg) {
+                    showFullscreenCoverImage = false
+                }
+            } else {
+                Color.black.ignoresSafeArea()
+                    .onTapGesture { showFullscreenCoverImage = false }
+            }
+        }
         .sheet(isPresented: $showShareSheet) {
-            ActivityViewController(activityItems: shareItems)
+            RecipeShareCardSheet(dish: dish)
         }
         .sheet(isPresented: $showEditSheet) {
             DishEditorSheetView(dish: dish) { updatedDish in
@@ -1244,6 +1874,11 @@ private struct RecipeCleanWhiteBackFaceView: View {
     
     // MARK: - Helper Subviews
     private func openCookingMode(at index: Int) {
+        CookyNotificationManager.shared.trackConversionIfAttributed(
+            action: "start_cooking",
+            dishId: dish.id,
+            dishName: dish.name
+        )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         isClosingCookingOverlay = false
         cookingOverlayProgress = 0.0
@@ -1269,32 +1904,35 @@ private struct RecipeCleanWhiteBackFaceView: View {
     
     @ViewBuilder
     private func stepCardRow(idx: Int, step: DishStepItem) -> some View {
+        let hasStepImage = !step.imageName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(alignment: .center, spacing: 14) {
-            // Step Image (带图，点击放大进入开始制作全屏滑动大图)
-            Button(action: {
-                openCookingMode(at: idx)
-            }) {
-                ZStack(alignment: .bottomTrailing) {
-                    DishImageView(step.imageName)
-                        .scaledToFill()
-                        .frame(width: 92, height: 66)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.black.opacity(0.06), lineWidth: 0.8)
-                        )
-                        .shadow(color: Color.black.opacity(0.06), radius: 4, y: 2)
-                    
-                    Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(4)
-                        .background(Circle().fill(Color.black.opacity(0.55)))
-                        .padding(4)
+            // Step Image (有步骤图时才显示缩略图；无步骤图如单张拍照解析则纯文字展示)
+            if hasStepImage {
+                Button(action: {
+                    openCookingMode(at: idx)
+                }) {
+                    ZStack(alignment: .bottomTrailing) {
+                        DishImageView(step.imageName)
+                            .scaledToFill()
+                            .frame(width: 92, height: 66)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.black.opacity(0.06), lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.06), radius: 4, y: 2)
+                        
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(4)
+                            .background(Circle().fill(Color.black.opacity(0.55)))
+                            .padding(4)
+                    }
                 }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             
             // Step Number + Step Description (包含的材料自动加粗深色高亮)
             HStack(alignment: .top, spacing: 8) {
@@ -1338,6 +1976,11 @@ private struct RecipeCleanWhiteBackFaceView: View {
     private func startCookingTimer(seconds: Int, label: String = "烹饪计时") {
         guard seconds > 0 else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        CookyNotificationManager.shared.scheduleCookingTimerNotification(
+            seconds: seconds,
+            dishName: dish.name,
+            label: label
+        )
         withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
             timerTotalSeconds = seconds
             timerRemainingSeconds = seconds
@@ -1633,7 +2276,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
     
     @ViewBuilder
     private func ingredientGridTile(name: String, imageName: String, amount: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .center, spacing: 6) {
             IngredientThumbnailView(
                 name: name,
                 imageName: imageName,
@@ -1641,21 +2284,23 @@ private struct RecipeCleanWhiteBackFaceView: View {
                 isSquareFill: true
             )
             
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .center, spacing: 2) {
                 Text(name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(titleColor)
                     .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                    .multilineTextAlignment(.center)
                 if !amount.isEmpty {
                     Text(amount)
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundColor(subtextColor)
                         .lineLimit(1)
+                        .multilineTextAlignment(.center)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
     
     @ViewBuilder
@@ -1734,6 +2379,7 @@ private final class RecipeScrollViewBox {
 
 private struct RecipeScrollViewIntrospector: UIViewRepresentable {
     let box: RecipeScrollViewBox
+    let dishId: String
 
     func makeUIView(context: Context) -> IntrospectorView {
         let view = IntrospectorView()
@@ -1746,6 +2392,9 @@ private struct RecipeScrollViewIntrospector: UIViewRepresentable {
     func updateUIView(_ uiView: IntrospectorView, context: Context) {
         uiView.box = box
         uiView.resolveScrollViewIfNeeded()
+        DispatchQueue.main.async { [weak uiView] in
+            uiView?.resolveScrollViewIfNeeded()
+        }
     }
 
     final class IntrospectorView: UIView {
@@ -1754,6 +2403,9 @@ private struct RecipeScrollViewIntrospector: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             resolveScrollViewIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.resolveScrollViewIfNeeded()
+            }
         }
 
         override func layoutSubviews() {
@@ -1762,11 +2414,16 @@ private struct RecipeScrollViewIntrospector: UIViewRepresentable {
         }
 
         func resolveScrollViewIfNeeded() {
-            guard box?.scrollView == nil else { return }
+            guard window != nil, let box = box else { return }
             var current = superview
             while let candidate = current {
                 if let sv = candidate as? UIScrollView {
-                    box?.scrollView = sv
+                    if sv.bounces {
+                        sv.bounces = false
+                    }
+                    if box.scrollView !== sv {
+                        box.scrollView = sv
+                    }
                     return
                 }
                 current = candidate.superview
@@ -2135,7 +2792,7 @@ public struct DishEditorSheetView: View {
         _subtitle = State(initialValue: dish.subtitle)
         _descriptionText = State(initialValue: dish.description)
         _selectedCategoryId = State(initialValue: dish.categoryId)
-        _difficulty = State(initialValue: dish.difficultyEnglish)
+        _difficulty = State(initialValue: dish.difficulty)
         _cookingTime = State(initialValue: dish.cookingTime)
         _calories = State(initialValue: dish.calories)
         _coverImageName = State(initialValue: dish.imageName)
@@ -2297,9 +2954,9 @@ public struct DishEditorSheetView: View {
                     }
                     labeledField("难度") {
                         Picker("难度", selection: $difficulty) {
-                            Text("Easy").tag("Easy")
-                            Text("Medium").tag("Medium")
-                            Text("Chef").tag("Chef")
+                            Text("简单").tag("简单")
+                            Text("适中").tag("适中")
+                            Text("进阶").tag("进阶")
                         }
                         .pickerStyle(.segmented)
                     }
@@ -2816,6 +3473,7 @@ public struct CookingModeOverlayView: View {
     public let containerWidth: CGFloat
     public let safeTop: CGFloat
     public let safeBottom: CGFloat
+    public let usesSystemSafeArea: Bool
     public let onClose: () -> Void
     
     @State private var showTimerDrawer: Bool = false
@@ -2826,6 +3484,7 @@ public struct CookingModeOverlayView: View {
     @State private var timerIsRunning: Bool = false
     @State private var timerFinished: Bool = false
     @State private var timerLabel: String = "烹饪计时"
+    @State private var previewStepImage: CoverImagePreviewPayload? = nil
     private let cookingTimerTick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     
     public init(
@@ -2836,6 +3495,7 @@ public struct CookingModeOverlayView: View {
         containerWidth: CGFloat = UIScreen.main.bounds.width,
         safeTop: CGFloat = 54,
         safeBottom: CGFloat = 34,
+        usesSystemSafeArea: Bool = false,
         onClose: @escaping () -> Void
     ) {
         self.dishName = dishName
@@ -2845,6 +3505,7 @@ public struct CookingModeOverlayView: View {
         self.containerWidth = containerWidth
         self.safeTop = safeTop
         self.safeBottom = safeBottom
+        self.usesSystemSafeArea = usesSystemSafeArea
         self.onClose = onClose
     }
     
@@ -2899,8 +3560,8 @@ public struct CookingModeOverlayView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 22)
-                .padding(.top, max(52, safeTop + 6))
-                .padding(.bottom, 12)
+                .padding(.top, usesSystemSafeArea ? 8 : (max(54, safeTop) + 4))
+                .padding(.bottom, 8)
                 .background(
                     LinearGradient(
                         colors: [
@@ -2933,7 +3594,7 @@ public struct CookingModeOverlayView: View {
                                     ? Color(red: 0.18, green: 0.56, blue: 0.38)
                                     : Color(red: 0.86, green: 0.34, blue: 0.18)
                                 
-                                VStack(alignment: .leading, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 12) {
                                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                                         Text(step.number)
                                             .font(.system(size: 24, weight: .bold, design: .rounded))
@@ -2950,9 +3611,12 @@ public struct CookingModeOverlayView: View {
                                             .foregroundColor(Color.black.opacity(0.32))
                                     }
                                     
-                                    let squareSide = max(240, min(containerWidth - 44, 348))
-                                    stepMediaView(for: step, side: squareSide)
-                                        .frame(maxWidth: .infinity, alignment: .center)
+                                    let hasMedia = (step.imageData != nil) || !((step.imageName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    if hasMedia {
+                                        let mediaWidth = max(240, min(containerWidth - 44, 348))
+                                        stepMediaView(for: step, width: mediaWidth)
+                                            .frame(maxWidth: .infinity, alignment: .center)
+                                    }
                                     
                                     Text(RecipeSectionStyle.highlightedStepText(
                                         step.text,
@@ -2965,7 +3629,8 @@ public struct CookingModeOverlayView: View {
                                         .lineSpacing(6.5)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
-                                .padding(.vertical, 24)
+                                .padding(.top, idx == 0 ? 8 : 18)
+                                .padding(.bottom, 18)
                                 .id("shared_step_gallery_\(idx)")
                                 
                                 if idx < steps.count - 1 {
@@ -2982,7 +3647,7 @@ public struct CookingModeOverlayView: View {
                                 .padding(.bottom, max(44, safeBottom + 28))
                         }
                         .padding(.horizontal, 22)
-                        .padding(.top, 4)
+                        .padding(.top, 0)
                     }
                     .onAppear {
                         let clamped = max(0, min(initialStepIndex, max(0, steps.count - 1)))
@@ -3012,6 +3677,11 @@ public struct CookingModeOverlayView: View {
                 AudioServicesPlaySystemSound(1005)
             }
         }
+        .fullScreenCover(item: $previewStepImage) { payload in
+            FullscreenCoverImageViewer(uiImage: payload.image) {
+                previewStepImage = nil
+            }
+        }
         .simultaneousGesture(
             DragGesture(minimumDistance: 20, coordinateSpace: .global)
                 .onEnded { val in
@@ -3023,20 +3693,37 @@ public struct CookingModeOverlayView: View {
     }
     
     @ViewBuilder
-    private func stepMediaView(for step: CookingModeStepEntry, side: CGFloat) -> some View {
-        if let data = step.imageData, let img = UIImage(data: data) {
+    private func stepMediaView(for step: CookingModeStepEntry, width: CGFloat) -> some View {
+        let resolvedImage: UIImage? = {
+            if let data = step.imageData, let img = UIImage(data: data) {
+                return img
+            }
+            if let name = step.imageName, !name.isEmpty {
+                return DishImageLoader.uiImage(for: name) ?? UIImage(named: name)
+            }
+            return nil
+        }()
+        
+        if let img = resolvedImage, img.size.width > 0, img.size.height > 0 {
+            let naturalHeight = width * (img.size.height / img.size.width)
+            let visibleHeight = naturalHeight * 0.90 // 保持宽度和底部不变，仅裁掉顶部 10%
             Image(uiImage: img)
                 .resizable()
-                .scaledToFill()
-                .frame(width: side, height: side)
+                .scaledToFit()
+                .frame(width: width, height: naturalHeight)
+                .frame(width: width, height: visibleHeight, alignment: .bottom)
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .shadow(color: Color.black.opacity(0.10), radius: 14, y: 6)
+                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .onTapGesture {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    previewStepImage = CoverImagePreviewPayload(image: img)
+                }
         } else if let name = step.imageName, !name.isEmpty {
             DishImageView(name)
-                .scaledToFill()
-                .frame(width: side, height: side)
-                .clipped()
+                .scaledToFit()
+                .frame(width: width)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .shadow(color: Color.black.opacity(0.10), radius: 14, y: 6)
         }
@@ -3069,95 +3756,128 @@ public struct CookingModeOverlayView: View {
     }
     
     private var sharedLiveTimerDock: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .stroke(Color.black.opacity(0.08), lineWidth: 3.2)
-                    .frame(width: 34, height: 34)
-                Circle()
-                    .trim(from: 0, to: timerFinished ? 1.0 : timerProgress)
-                    .stroke(
-                        AngularGradient(
-                            colors: [Color(red: 0.94, green: 0.50, blue: 0.20), Color(red: 0.86, green: 0.32, blue: 0.18)],
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: 34, height: 34)
-                    .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
-                
-                Image(systemName: timerFinished ? "bell.fill" : (timerIsRunning ? "flame.fill" : "pause.fill"))
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundColor(Color(red: 0.88, green: 0.34, blue: 0.18))
+        let dockColors: [Color] = {
+            if timerFinished {
+                return [Color(red: 0.92, green: 0.22, blue: 0.18), Color(red: 0.78, green: 0.14, blue: 0.16)]
+            } else if timerIsRunning {
+                return [Color(red: 0.96, green: 0.46, blue: 0.20), Color(red: 0.87, green: 0.29, blue: 0.16)]
+            } else {
+                return [Color(red: 0.30, green: 0.28, blue: 0.31), Color(red: 0.20, green: 0.19, blue: 0.22)]
             }
-            
-            VStack(alignment: .leading, spacing: 2) {
-                Text(timerFinished ? "时间到！可以查看锅里啦" : timerLabel)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(timerFinished ? Color(red: 0.84, green: 0.24, blue: 0.16) : Color(red: 0.45, green: 0.45, blue: 0.48))
-                Text(timerFinished ? "00:00" : formattedClock(timerRemainingSeconds))
-                    .font(.system(size: 20, weight: .heavy, design: .monospaced))
-                    .foregroundColor(Color(red: 0.10, green: 0.10, blue: 0.12))
-            }
-            
-            Spacer()
-            
-            if !timerFinished {
-                Button(action: {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    timerTotalSeconds += 60
-                    timerRemainingSeconds += 60
-                }) {
-                    Text("+1分")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundColor(Color(red: 0.24, green: 0.24, blue: 0.26))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.black.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                
-                Button(action: {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    timerIsRunning.toggle()
-                }) {
-                    Image(systemName: timerIsRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12.5, weight: .bold))
+        }()
+        let shadowTint = timerFinished
+            ? Color(red: 0.88, green: 0.18, blue: 0.16).opacity(0.36)
+            : (timerIsRunning ? Color(red: 0.92, green: 0.36, blue: 0.18).opacity(0.34) : Color.black.opacity(0.20))
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.25), lineWidth: 3.5)
+                        .frame(width: 40, height: 40)
+                    Circle()
+                        .trim(from: 0, to: timerFinished ? 1.0 : timerProgress)
+                        .stroke(
+                            Color.white,
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                        .frame(width: 40, height: 40)
+                        .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
+                    
+                    Image(systemName: timerFinished ? "bell.fill" : (timerIsRunning ? "flame.fill" : "pause.fill"))
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundColor(.white)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(Color(red: 0.86, green: 0.36, blue: 0.18)))
+                }
+                
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(timerFinished ? "时间到！可以查看锅里啦" : (timerIsRunning ? "\(timerLabel) · 进行中" : "\(timerLabel) · 已暂停"))
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(Color.white.opacity(0.88))
+                    Text(timerFinished ? "00:00" : formattedClock(timerRemainingSeconds))
+                        .font(.system(size: 24, weight: .heavy, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+                
+                Spacer()
+                
+                if !timerFinished {
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        timerTotalSeconds += 60
+                        timerRemainingSeconds += 60
+                    }) {
+                        Text("+1分")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Color.white.opacity(0.22)))
+                    }
+                    .buttonStyle(.plain)
+                    
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        timerIsRunning.toggle()
+                    }) {
+                        Image(systemName: timerIsRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(timerIsRunning ? Color(red: 0.88, green: 0.30, blue: 0.16) : Color(red: 0.22, green: 0.21, blue: 0.24))
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color.white))
+                            .shadow(color: Color.black.opacity(0.14), radius: 4, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+                
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        timerIsRunning = false
+                        timerFinished = false
+                        timerTotalSeconds = 0
+                        timerRemainingSeconds = 0
+                    }
+                }) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.white.opacity(0.20)))
                 }
                 .buttonStyle(.plain)
             }
-            
-            Button(action: {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    timerIsRunning = false
-                    timerFinished = false
-                    timerTotalSeconds = 0
-                    timerRemainingSeconds = 0
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+
+            // 底部高对比度进度细条，厨房远处一眼看清剩余比例
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                    Rectangle()
+                        .fill(Color.white.opacity(0.92))
+                        .frame(width: geo.size.width * (timerFinished ? 1.0 : timerProgress))
+                        .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
                 }
-            }) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(Color(red: 0.35, green: 0.35, blue: 0.38))
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.black.opacity(0.06)))
             }
-            .buttonStyle(.plain)
+            .frame(height: 3.5)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(timerFinished ? Color(red: 1.0, green: 0.95, blue: 0.93) : Color(red: 0.975, green: 0.972, blue: 0.968))
+                .fill(
+                    LinearGradient(
+                        colors: dockColors,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(timerFinished ? Color(red: 0.92, green: 0.38, blue: 0.24).opacity(0.45) : Color.black.opacity(0.07), lineWidth: 1)
+                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.07), radius: 12, y: 4)
+                .shadow(color: shadowTint, radius: 14, y: 6)
         )
     }
     

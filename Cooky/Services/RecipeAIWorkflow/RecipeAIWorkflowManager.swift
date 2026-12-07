@@ -8,15 +8,33 @@ import SwiftUI
 public final class RecipeAIWorkflowManager: ObservableObject {
     public static let shared = RecipeAIWorkflowManager()
     
+    public struct LinkErrorAlert: Identifiable, Equatable {
+        public let id = UUID()
+        public let title: String
+        public let message: String
+    }
+
     @Published public var isProcessing: Bool = false
     @Published public var showParsingOverlay: Bool = false
     @Published public var activeTaskId: String? = nil
     @Published public var statusMessage: String = ""
     @Published public var errorMessage: String? = nil
+    @Published public var linkErrorAlert: LinkErrorAlert? = nil
     @Published public var lastCreatedPendingItem: PendingRecipeItem? = nil
     @Published public var retryingItemIds: Set<String> = []
+
+    public func presentLinkErrorAlert(title: String, message: String) {
+        self.errorMessage = message
+        self.linkErrorAlert = LinkErrorAlert(title: title, message: message)
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
     
+    /// 用户主动触发「重新识别」的任务 ID 集合：本次执行跳过云端 URL 缓存，强制重新调用 AI 解析并覆盖缓存
+    private var bypassCacheTaskIds: Set<String> = []
+    private var refundedQuotaTaskIds: Set<String> = []
+    private var previousStatusBeforeReprocess: [String: (status: PendingTaskStatus, errorReason: String?)] = [:]
     private var queueWorkerTask: Task<Void, Never>? = nil
+    private var currentItemTask: Task<Void, Never>? = nil
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     
     private init() {
@@ -45,7 +63,18 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 }
             }
             
+            var processedCount = 0
             while let nextItem = PendingRecipeQueueManager.shared.nextQueuedItem() {
+                // 队列连续任务自动间隔 1.2~2.0 秒再开始，避免短时间密集抓取小红书与请求大模型触发限流
+                if processedCount > 0 {
+                    let gapSeconds = Double.random(in: 1.2...2.0)
+                    try? await Task.sleep(nanoseconds: UInt64(gapSeconds * 1_000_000_000))
+                    if PendingRecipeQueueManager.shared.isCancelled(id: nextItem.id) {
+                        continue
+                    }
+                }
+                processedCount += 1
+
                 self.beginBackgroundTaskIfNeeded()
                 self.isProcessing = true
                 if !self.showParsingOverlay {
@@ -56,10 +85,53 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 self.retryingItemIds.insert(nextItem.id)
                 PendingRecipeQueueManager.shared.updateItemStatus(id: nextItem.id, status: .processing)
                 
-                await self.executeQueuedItem(nextItem)
+                let itemTask = Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    await self.executeQueuedItem(nextItem)
+                }
+                self.currentItemTask = itemTask
+                await itemTask.value
+                self.currentItemTask = nil
                 
                 self.retryingItemIds.remove(nextItem.id)
                 self.endBackgroundTaskIfNeeded()
+            }
+        }
+    }
+    
+    /// 仅取消待入库队列中尚未开始解析的排队任务（正在解析中的任务不允许取消），取消后复原卡片而不是删掉
+    public func cancelPendingItem(id: String) {
+        guard let target = PendingRecipeQueueManager.shared.pendingItems.first(where: { $0.id == id }),
+              target.status == .queued else {
+            return
+        }
+        retryingItemIds.remove(id)
+        if let prev = previousStatusBeforeReprocess.removeValue(forKey: id) {
+            bypassCacheTaskIds.remove(id)
+            PendingRecipeQueueManager.shared.updateItemStatus(
+                id: id,
+                status: prev.status,
+                errorReason: prev.errorReason
+            )
+            RecipeDataManager.shared.showToast("已取消排队并恢复原菜谱")
+        } else {
+            let shouldRefundQuota = !bypassCacheTaskIds.contains(id) && !refundedQuotaTaskIds.contains(id)
+            bypassCacheTaskIds.remove(id)
+            if shouldRefundQuota {
+                CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+                refundedQuotaTaskIds.insert(id)
+            }
+            PendingRecipeQueueManager.shared.updateItemStatus(
+                id: id,
+                status: .failed,
+                errorReason: "已取消排队，本次未扣除解析次数，可点击「重新识别」继续"
+            )
+            RecipeDataManager.shared.showToast("已取消排队，未扣除解析次数")
+        }
+        if !PendingRecipeQueueManager.shared.hasActiveTasks {
+            isProcessing = false
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                showParsingOverlay = false
             }
         }
     }
@@ -87,6 +159,8 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             "source_tag": item.sourceTag
         ])
         defer {
+            self.bypassCacheTaskIds.remove(item.id)
+            self.previousStatusBeforeReprocess.removeValue(forKey: item.id)
             let durationMs = Int(Date().timeIntervalSince(parseStart) * 1000)
             let updated = PendingRecipeQueueManager.shared.pendingItems.first(where: { $0.id == item.id })
             let statusStr = updated?.status.rawValue ?? "failed"
@@ -173,7 +247,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                         retryPayloadOverride: payload
                     )
                 } catch {
-                    PendingRecipeQueueManager.shared.updateItemStatus(id: item.id, status: .failed, errorReason: error.localizedDescription)
+                    handleExtractionFailure(error, taskId: item.id)
                 }
             } else {
                 PendingRecipeQueueManager.shared.updateItemStatus(id: item.id, status: .failed, errorReason: "文本内容为空")
@@ -181,13 +255,66 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         }
     }
     
-    // MARK: - Reprocess Pending Item (待入库「重新识别」入口，走同一串行队列)
+    private func isTimeoutError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError, urlError.code == .timedOut {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut {
+            return true
+        }
+        let desc = error.localizedDescription.lowercased()
+        return desc.contains("超时")
+            || desc.contains("timed out")
+            || desc.contains("timeout")
+            || desc.contains("http 504")
+            || desc.contains("http 408")
+    }
+    
+    private func handleExtractionFailure(_ error: Error, taskId: String) {
+        if PendingRecipeQueueManager.shared.isCancelled(id: taskId) {
+            return
+        }
+        // 任何解析失败均自动退回本次额度，并统一展示简洁友好文案（不暴露底层网络/模型报错细节）
+        if !refundedQuotaTaskIds.contains(taskId) {
+            CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+            refundedQuotaTaskIds.insert(taskId)
+        }
+        print("⚠️ [Workflow] Extraction failed (taskId=\(taskId)): \(error.localizedDescription)")
+        let msg = "解析失败，本次不扣次数，请重新解析"
+        self.errorMessage = msg
+        PendingRecipeQueueManager.shared.updateItemStatus(id: taskId, status: .failed, errorReason: msg)
+        RecipeDataManager.shared.showToast("❌ \(msg)")
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+    
+    // MARK: - Reprocess Pending Item (待入库「重新识别」入口，走同一串行队列，强制跳过 URL 缓存)
     public func reprocessPendingItem(_ item: PendingRecipeItem) async {
         guard !item.isPendingOrActive else {
             showParsingOverlay = true
             return
         }
+        if refundedQuotaTaskIds.contains(item.id) {
+            switch CookyCloudSyncManager.shared.tryConsumeParseQuota() {
+            case .allowed:
+                refundedQuotaTaskIds.remove(item.id)
+            case .guestLoginRequired:
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+                }
+                return
+            case .freeQuotaExhausted:
+                RecipeDataManager.shared.showToast(CookyCloudSyncManager.shared.quotaExhaustedMessage)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    NotificationCenter.default.post(name: CookyCloudSyncManager.requestVIPNotification, object: nil)
+                }
+                return
+            }
+        }
+        previousStatusBeforeReprocess[item.id] = (item.status, item.errorReason)
+        bypassCacheTaskIds.insert(item.id)
         PendingRecipeQueueManager.shared.updateItemStatus(id: item.id, status: .queued, errorReason: nil)
+        PendingRecipeQueueManager.shared.moveToTop(id: item.id)
         ensureQueueWorkerRunning()
     }
     
@@ -200,6 +327,29 @@ public final class RecipeAIWorkflowManager: ObservableObject {
     ) async {
         if let replacingItemId {
             await runVideoExtraction(url: url, sourceTag: sourceTag, replacingItemId: replacingItemId, retryPayloadOverride: retryPayloadOverride)
+            return
+        }
+        // 前置硬拦截：视频时长超过 5 分钟直接提示并终止，不扣次数、不走大模型
+        if let durationSec = await Self.loadVideoDurationSeconds(url: url), durationSec > 300.0 {
+            presentLinkErrorAlert(
+                title: "视频时长超限",
+                message: "视频时长超过 5 分钟，暂无法处理。"
+            )
+            return
+        }
+        switch CookyCloudSyncManager.shared.tryConsumeParseQuota() {
+        case .allowed:
+            break
+        case .guestLoginRequired:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+            }
+            return
+        case .freeQuotaExhausted:
+            RecipeDataManager.shared.showToast(CookyCloudSyncManager.shared.quotaExhaustedMessage)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestVIPNotification, object: nil)
+            }
             return
         }
         let payload = retryPayloadOverride ?? PendingRetryStorage.saveVideo(from: url).map {
@@ -229,6 +379,19 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         retryPayloadOverride: PendingRetryPayload?
     ) async {
         let startTs = Date()
+        // 前置硬拦截：小红书/抖音/本地视频时长超过 5 分钟直接退回次数并终止，绝不走大模型
+        if let durationSec = await Self.loadVideoDurationSeconds(url: url), durationSec > 300.0 {
+            if !refundedQuotaTaskIds.contains(replacingItemId) {
+                CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+                refundedQuotaTaskIds.insert(replacingItemId)
+            }
+            PendingRecipeQueueManager.shared.remove(byId: replacingItemId)
+            presentLinkErrorAlert(
+                title: "视频时长超限",
+                message: "视频时长超过 5 分钟，暂无法处理。"
+            )
+            return
+        }
         let payload = retryPayloadOverride ?? PendingRetryStorage.saveVideo(from: url).map {
             PendingRetryPayload(kind: .video, videoFileName: $0, sourceTag: sourceTag)
         }
@@ -238,14 +401,27 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             var usedCache = false
             var ocrTimelineForLog = ""
 
-            // 0. 若有归一化链接 Key，先查 ECS 缓存（命中则跳过全量抽帧 OCR 与大模型）
-            if let key = cacheMeta?.urlKey, !key.isEmpty,
+            let bypassCache = bypassCacheTaskIds.contains(replacingItemId)
+            // 0. 若有归一化链接 Key 且非用户手动「重新识别」，先查 ECS 缓存（命中则跳过全量抽帧 OCR 与大模型）
+            if !bypassCache,
+               let key = cacheMeta?.urlKey, !key.isEmpty,
                let cached = await LLMRecipeClient.shared.fetchCachedRecipe(urlKey: key) {
-                statusMessage = "⚡ 命中云端菜谱缓存，正在秒速截取关键帧..."
+                statusMessage = "正在解析菜谱..."
                 rawOutput = cached
                 usedCache = true
+                // 命中全局云端缓存时，保留自然流畅的解析动效时长（约 4.5~6.5 秒），避免瞬间闪现完成
+                let minDwell = Double.random(in: 4.5...6.5)
+                let elapsed = Date().timeIntervalSince(startTs)
+                if elapsed < minDwell {
+                    try? await Task.sleep(nanoseconds: UInt64((minDwell - elapsed) * 1_000_000_000))
+                }
             } else {
-                statusMessage = "🚀 正在调用本地算力 (AVFoundation & Vision) 对视频进行采样..."
+                if bypassCache {
+                    print("🔄 [Workflow] 视频重新识别：跳过云端 URL 缓存，强制重新解析 (\(cacheMeta?.urlKey ?? replacingItemId))")
+                }
+                statusMessage = bypassCache
+                    ? "🔄 正在跳过旧缓存，重新对视频进行采样与 AI 解析..."
+                    : "🚀 正在调用本地算力 (AVFoundation & Vision) 对视频进行采样..."
                 let sampleStart = Date()
                 // 1. 端侧抽帧、打时间戳、5x10 时序大图拼接与逐秒 OCR
                 let sampleResult = try await VideoSamplingProcessor.process(videoURL: url)
@@ -319,17 +495,21 @@ public final class RecipeAIWorkflowManager: ObservableObject {
 
             // 异步落盘日志、更新缓存，并在首次解析时静默上传压缩封面/步骤图供 NAS 归档
             let elapsedMs = Int(Date().timeIntervalSince(startTs) * 1000)
+            let resolvedInputType = (cacheMeta != nil || sourceTag.contains("链接")) ? "link" : "video"
             LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                taskId: pendingItem.id,
                 urlKey: cacheMeta?.urlKey ?? "",
                 platform: cacheMeta?.platform ?? "",
                 sourceUrl: cacheMeta?.sourceURL ?? "",
                 dishName: rawOutput.name ?? "",
                 kind: cacheMeta != nil ? "link" : "video",
+                inputType: resolvedInputType,
+                input: resolvedInputType == "link" ? (cacheMeta?.sourceURL ?? "") : "",
                 cacheHit: usedCache,
                 inputContextText: extraContextText ?? "",
                 inputOcrText: ocrTimelineForLog,
                 output: rawOutput,
-                status: "completed",
+                status: "uncommitted",
                 durationMs: elapsedMs,
                 mediaUrls: cacheMeta?.mediaURLs ?? []
             )
@@ -358,16 +538,27 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 existingId: replacingItemId
             )
             enqueueOrReplace(nonFoodItem, replacingItemId: replacingItemId)
+            let nonFoodInputType = (cacheMeta != nil || sourceTag.contains("链接")) ? "link" : "video"
+            LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                taskId: nonFoodItem.id,
+                urlKey: cacheMeta?.urlKey ?? "",
+                platform: cacheMeta?.platform ?? "",
+                sourceUrl: cacheMeta?.sourceURL ?? "",
+                dishName: "非食物",
+                kind: cacheMeta != nil ? "link" : "video",
+                inputType: nonFoodInputType,
+                input: nonFoodInputType == "link" ? (cacheMeta?.sourceURL ?? "") : "",
+                status: "non_recipe",
+                errorMessage: reason,
+                durationMs: Int(Date().timeIntervalSince(startTs) * 1000)
+            )
             self.errorMessage = reason
             self.statusMessage = "⚠️ \(reason)"
             RecipeDataManager.shared.showToast("⚠️ 非食物内容：\(reason)")
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         } catch {
             print("❌ [RecipeAIWorkflowManager] Video processing failed: \(error)")
-            self.errorMessage = error.localizedDescription
-            PendingRecipeQueueManager.shared.updateItemStatus(id: replacingItemId, status: .failed, errorReason: error.localizedDescription)
-            RecipeDataManager.shared.showToast("❌ \(error.localizedDescription)")
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            handleExtractionFailure(error, taskId: replacingItemId)
         }
     }
     
@@ -380,8 +571,30 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         retryPayloadOverride: PendingRetryPayload? = nil
     ) async {
         guard !images.isEmpty else { return }
+        if images.count > 20 {
+            presentLinkErrorAlert(
+                title: "图片数量超限",
+                message: "图片数量超过 20 张，暂无法处理。"
+            )
+            return
+        }
         if let replacingItemId {
             await runImagesExtraction(images: images, sourceTag: sourceTag, extraContextText: extraContextText, replacingItemId: replacingItemId, retryPayloadOverride: retryPayloadOverride)
+            return
+        }
+        switch CookyCloudSyncManager.shared.tryConsumeParseQuota() {
+        case .allowed:
+            break
+        case .guestLoginRequired:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+            }
+            return
+        case .freeQuotaExhausted:
+            RecipeDataManager.shared.showToast(CookyCloudSyncManager.shared.quotaExhaustedMessage)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestVIPNotification, object: nil)
+            }
             return
         }
         let payload = retryPayloadOverride ?? PendingRetryPayload(
@@ -414,6 +627,18 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         retryPayloadOverride: PendingRetryPayload?
     ) async {
         guard !images.isEmpty else { return }
+        if images.count > 20 {
+            if !refundedQuotaTaskIds.contains(replacingItemId) {
+                CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+                refundedQuotaTaskIds.insert(replacingItemId)
+            }
+            PendingRecipeQueueManager.shared.remove(byId: replacingItemId)
+            presentLinkErrorAlert(
+                title: "图片数量超限",
+                message: "图片数量超过 20 张，暂无法处理。"
+            )
+            return
+        }
         let startTs = Date()
         
         let payload = retryPayloadOverride ?? PendingRetryPayload(
@@ -424,70 +649,158 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         )
         
         do {
-            let rawOutput: RawLLMRecipeOutput
+            var rawOutput: RawLLMRecipeOutput
             var usedCache = false
             var ocrTextForLog = ""
+            var excludedSourceIndices: Set<Int> = []
 
-            // 0. 若有归一化链接 Key，先查 ECS 缓存（命中则跳过拼图 OCR 与大模型）
-            if let key = cacheMeta?.urlKey, !key.isEmpty,
+            let bypassCache = bypassCacheTaskIds.contains(replacingItemId)
+            // 0. 若有归一化链接 Key 且非用户手动「重新识别」，先查 ECS 缓存（命中则跳过拼图 OCR 与大模型）
+            if !bypassCache,
+               let key = cacheMeta?.urlKey, !key.isEmpty,
                let cached = await LLMRecipeClient.shared.fetchCachedRecipe(urlKey: key) {
-                statusMessage = "⚡ 命中云端菜谱缓存，正在秒速整理配图..."
+                statusMessage = "正在解析菜谱..."
                 rawOutput = cached
                 usedCache = true
+                // 命中全局云端缓存时，保留自然流畅的解析动效时长（约 4.5~6.5 秒），避免瞬间闪现完成
+                let minDwell = Double.random(in: 4.5...6.5)
+                let elapsed = Date().timeIntervalSince(startTs)
+                if elapsed < minDwell {
+                    try? await Task.sleep(nanoseconds: UInt64((minDwell - elapsed) * 1_000_000_000))
+                }
             } else {
-                statusMessage = "🖼️ 正在进行端侧图片拼接与文字识别（共 \(images.count) 张）..."
-                // 1. 端侧网格拼图与 OCR（后台线程）
+                if bypassCache {
+                    print("🔄 [Workflow] 图文重新识别：跳过云端 URL 缓存，强制重新解析 (\(cacheMeta?.urlKey ?? replacingItemId))")
+                }
+                statusMessage = bypassCache
+                    ? "🔄 正在跳过旧缓存，检测拼图布局并筛选有效步骤图（共 \(images.count) 张）..."
+                    : "🔍 正在检测拼图布局并筛选有效步骤图（共 \(images.count) 张）..."
+
+                // 1a. 阶段一预检：单张图文（拍照/相册单选/单图链接）直接走 1 次大模型请求（内含非食品守门 + 最终食谱解析），不发起二次请求；多图（>=2 张）先做阶段一版面分析与切分
+                var layoutReport: CollageApplyReport? = nil
+                let shouldRunStage1 = images.count > 1
+                if shouldRunStage1 {
+                    do {
+                        let layoutSignal = try await LLMRecipeClient.shared.inspectImagesForCollageAndFiltering(
+                            images: images,
+                            extraContextText: extraContextText
+                        )
+                        let report = await Task.detached(priority: .userInitiated) {
+                            PhotoStitchProcessor.applyLayoutSignal(originalImages: images, signal: layoutSignal)
+                        }.value
+                        layoutReport = report
+                        excludedSourceIndices = Set(report.removedImageIndices)
+                    } catch let clientErr as LLMRecipeClient.ClientError {
+                        if case .nonFoodCategory = clientErr {
+                            throw clientErr
+                        }
+                        print("⚠️ [Workflow] Stage 1 collage/filter inspection skipped (fallback to raw images): \(clientErr.localizedDescription)")
+                    } catch {
+                        print("⚠️ [Workflow] Stage 1 collage/filter inspection skipped (fallback to raw images): \(error.localizedDescription)")
+                    }
+                }
+
+                let processedPhotos: [ProcessedRecipePhoto] = layoutReport?.photos ?? images.enumerated().map { idx, img in
+                    let oneBased = idx + 1
+                    return ProcessedRecipePhoto(
+                        image: img,
+                        specId: String(format: "img_%02d", oneBased),
+                        badgeLabel: String(format: "#%02d 图", oneBased),
+                        sourceImageIndex: oneBased,
+                        normalizedCropRect: nil,
+                        role: "step"
+                    )
+                }
+
+                if let report = layoutReport,
+                   (!report.splitSourceIndices.isEmpty || !report.removedImageIndices.isEmpty) {
+                    statusMessage = "✂️ 已切分步骤拼图并过滤无关图，正在进行高清识别（共 \(processedPhotos.count) 张）..."
+                } else {
+                    statusMessage = "🖼️ 正在进行端侧图片拼接与文字识别（共 \(processedPhotos.count) 张）..."
+                }
+
+                // 1b. 端侧分片拼图与空间排序 OCR（后台线程）
                 let stitchResult = try await Task.detached(priority: .userInitiated) {
-                    try PhotoStitchProcessor.process(images: images)
+                    try PhotoStitchProcessor.process(photos: processedPhotos)
                 }.value
                 ocrTextForLog = stitchResult.ocrText
 
-                var timelineWithContext = stitchResult.ocrText
+                var contextBlocks: [String] = []
                 if let extra = extraContextText?.trimmingCharacters(in: .whitespacesAndNewlines), !extra.isEmpty {
-                    timelineWithContext = """
+                    contextBlocks.append("""
                     # 原帖标题与正文文案（请重点分析其中是否包含配料、用量与制作过程）:
                     \(extra)
-
-                    # 图片 OCR 提取文本:
-                    \(stitchResult.ocrText)
-                    """
+                    """)
                 }
+                if let report = layoutReport, !report.summaryLog.isEmpty {
+                    var coverHint = ""
+                    if let recCover = report.recommendedCoverIndex,
+                       !report.removedImageIndices.contains(recCover) {
+                        coverHint = "\n- 封面图推荐优先使用 `cover_main:img_\(String(format: "%02d", recCover))`。"
+                    }
+                    contextBlocks.append("""
+                    # 图片预检与拼图切分说明:
+                    \(report.summaryLog)
+                    - 下方画面已将步骤拼图切分为高清单格并按顺序编号为 `#XX-Y 图`（对应 `frame_spec` 编号 `img_XX_Y`，例如 `step01:img_04_1`、`step02:img_04_2`），无关图已预先过滤。
+                    - 请直接为每个真实步骤匹配最对应的子图/单图编号，严禁多个步骤复用未切分的同一张拼图编号。\(coverHint)
+                    """)
+                }
+                contextBlocks.append("""
+                # 图片逐格 OCR 提取文本:
+                \(stitchResult.ocrText)
+                """)
+                let timelineWithContext = contextBlocks.joined(separator: "\n\n")
 
                 statusMessage = "🤖 正在分析画面食材与烹饪步骤..."
                 #if DEBUG
                 RecipeDebugTraceStore.shared.setSourceTag(replacingItemId, sourceTag: sourceTag)
                 #endif
-                // 2. 大模型结构化提取
-                rawOutput = try await LLMRecipeClient.shared.requestRecipeExtraction(
-                    stitchedImage: stitchResult.stitchedImage,
+                // 2. 阶段二大模型结构化提取
+                let stage2Output = try await LLMRecipeClient.shared.requestRecipeExtraction(
+                    stitchedImages: stitchResult.stitchedImages,
                     timelineText: timelineWithContext,
                     debugTaskId: replacingItemId
+                )
+                // 3. 将 img_XX_Y 子图编号归一化还原为标准 img_XX@x,y,w,h，100% 兼容 ECS 缓存与现有客户端
+                rawOutput = canonicalizeCollageFrameSpecs(
+                    stage2Output,
+                    photos: processedPhotos,
+                    recommendedCoverIndex: layoutReport?.recommendedCoverIndex
                 )
             }
             
             statusMessage = "✨ 正在规整菜谱与配比..."
-            // 3. 构建待入库对象
+            // 4. 构建待入库对象
             let pendingItem = buildPendingItemFromPhotos(
                 from: rawOutput,
                 images: images,
                 sourceTag: sourceTag,
                 retryPayload: payload,
-                existingId: replacingItemId
+                existingId: replacingItemId,
+                excludedSourceIndices: excludedSourceIndices
             )
 
             // 异步落盘日志、更新缓存，并在首次解析时静默上传压缩封面/步骤图供 NAS 归档
             let elapsedMs = Int(Date().timeIntervalSince(startTs) * 1000)
+            let resolvedInputType: String = {
+                if cacheMeta != nil || sourceTag.contains("链接") { return "link" }
+                if sourceTag.contains("拍照") { return "camera" }
+                return "image"
+            }()
             LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                taskId: pendingItem.id,
                 urlKey: cacheMeta?.urlKey ?? "",
                 platform: cacheMeta?.platform ?? "",
                 sourceUrl: cacheMeta?.sourceURL ?? "",
                 dishName: rawOutput.name ?? "",
                 kind: cacheMeta != nil ? "link" : "images",
+                inputType: resolvedInputType,
+                input: resolvedInputType == "link" ? (cacheMeta?.sourceURL ?? "") : "",
                 cacheHit: usedCache,
-                inputContextText: extraContextText ?? "",
-                inputOcrText: ocrTextForLog,
+                inputContextText: resolvedInputType == "link" ? (extraContextText ?? "") : "",
+                inputOcrText: resolvedInputType == "link" ? ocrTextForLog : "",
                 output: rawOutput,
-                status: "completed",
+                status: "uncommitted",
                 durationMs: elapsedMs,
                 mediaUrls: cacheMeta?.mediaURLs ?? []
             )
@@ -516,16 +829,31 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 existingId: replacingItemId
             )
             enqueueOrReplace(nonFoodItem, replacingItemId: replacingItemId)
+            let nonFoodInputType: String = {
+                if cacheMeta != nil || sourceTag.contains("链接") { return "link" }
+                if sourceTag.contains("拍照") { return "camera" }
+                return "image"
+            }()
+            LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                taskId: nonFoodItem.id,
+                urlKey: cacheMeta?.urlKey ?? "",
+                platform: cacheMeta?.platform ?? "",
+                sourceUrl: cacheMeta?.sourceURL ?? "",
+                dishName: "非食物",
+                kind: cacheMeta != nil ? "link" : "images",
+                inputType: nonFoodInputType,
+                input: nonFoodInputType == "link" ? (cacheMeta?.sourceURL ?? "") : "",
+                status: "non_recipe",
+                errorMessage: reason,
+                durationMs: Int(Date().timeIntervalSince(startTs) * 1000)
+            )
             self.errorMessage = reason
             self.statusMessage = "⚠️ \(reason)"
             RecipeDataManager.shared.showToast("⚠️ 非食物内容：\(reason)")
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
         } catch {
             print("❌ [RecipeAIWorkflowManager] Images processing failed: \(error)")
-            self.errorMessage = error.localizedDescription
-            PendingRecipeQueueManager.shared.updateItemStatus(id: replacingItemId, status: .failed, errorReason: error.localizedDescription)
-            RecipeDataManager.shared.showToast("❌ \(error.localizedDescription)")
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            handleExtractionFailure(error, taskId: replacingItemId)
         }
     }
     
@@ -537,8 +865,25 @@ public final class RecipeAIWorkflowManager: ObservableObject {
     ) async {
         let trimmedInput = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedInput.isEmpty else {
-            self.errorMessage = "请输入有效的分享链接或菜谱文案"
-            RecipeDataManager.shared.showToast("❌ \(self.errorMessage!)")
+            presentLinkErrorAlert(title: "非有效链接", message: "请输入有效的菜谱分享链接（如小红书、抖音、B站、下厨房等）")
+            return
+        }
+
+        // 前置拦截：输入不是有效网页链接时，绝不消耗额度、绝不请求大模型，直接弹窗提示并上报 parse_not_link
+        guard Self.extractFirstValidWebURL(from: trimmedInput) != nil else {
+            AnalyticsManager.shared.track(eventName: "parse_not_link", properties: [
+                "kind": "link",
+                "source_tag": "链接解析",
+                "input_length": trimmedInput.count,
+                "error": "not_a_valid_link"
+            ])
+            if let replacingItemId {
+                PendingRecipeQueueManager.shared.remove(byId: replacingItemId)
+            }
+            presentLinkErrorAlert(
+                title: "非有效链接",
+                message: "当前输入的内容不是有效网页链接，请粘贴小红书、抖音、B站或下厨房等平台的分享链接。"
+            )
             return
         }
         
@@ -546,15 +891,29 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             await runLinkExtraction(urlString: trimmedInput, replacingItemId: replacingItemId, retryPayloadOverride: retryPayloadOverride)
             return
         }
+        switch CookyCloudSyncManager.shared.tryConsumeParseQuota() {
+        case .allowed:
+            break
+        case .guestLoginRequired:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestSignInNotification, object: nil)
+            }
+            return
+        case .freeQuotaExhausted:
+            RecipeDataManager.shared.showToast(CookyCloudSyncManager.shared.quotaExhaustedMessage)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                NotificationCenter.default.post(name: CookyCloudSyncManager.requestVIPNotification, object: nil)
+            }
+            return
+        }
         
-        let isURL = extractFirstURL(from: trimmedInput) != nil
         let payload = retryPayloadOverride ?? PendingRetryPayload(
-            kind: isURL ? .link : .text,
+            kind: .link,
             textInput: trimmedInput,
-            sourceTag: isURL ? "链接解析" : "文本导入"
+            sourceTag: "链接解析"
         )
         let placeholder = makeQueuedPendingItem(
-            title: isURL ? "链接菜谱解析中..." : "文本菜谱解析中...",
+            title: "链接菜谱解析中...",
             subtitle: trimmedInput,
             coverImageData: nil,
             sourceTag: payload.sourceTag,
@@ -580,7 +939,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             sourceTag: "链接解析"
         )
         
-        if let rawURL = extractFirstURL(from: trimmedInput) {
+        if let rawURL = Self.extractFirstValidWebURL(from: trimmedInput) {
             let targetURL = upgradeToHTTPSIfNeeded(rawURL)
             let linkStart = Date()
             let initialPlatform = LinkParsingEngine.canonicalCacheKey(for: targetURL).platform
@@ -593,21 +952,55 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                     let combinedContext = [stripURLs(from: trimmedInput), contextText]
                         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                         .joined(separator: "\n")
-                    await runVideoExtraction(url: localURL, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
+                    let permanentLink = OriginalRecipeLinkButton.canonicalPermanentURLString(from: meta.sourceURL)
+                    let resolvedPayload = PendingRetryPayload(
+                        kind: linkPayload.kind,
+                        textInput: linkPayload.textInput,
+                        imageFileNames: linkPayload.imageFileNames,
+                        videoFileName: linkPayload.videoFileName,
+                        extraContextText: linkPayload.extraContextText,
+                        sourceTag: linkPayload.sourceTag,
+                        resolvedSourceURL: permanentLink.isEmpty ? nil : permanentLink
+                    )
+                    await runVideoExtraction(url: localURL, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: resolvedPayload)
                     return
                 case .images(let images, let contextText, let meta):
                     MonitorManager.shared.reportPerf(source: "link_fetch", target: meta.platform.isEmpty ? initialPlatform : meta.platform, success: true, durationMs: linkMs)
                     let combinedContext = [stripURLs(from: trimmedInput), contextText]
                         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                         .joined(separator: "\n")
-                    await runImagesExtraction(images: images, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
+                    let permanentLink = OriginalRecipeLinkButton.canonicalPermanentURLString(from: meta.sourceURL)
+                    let resolvedPayload = PendingRetryPayload(
+                        kind: linkPayload.kind,
+                        textInput: linkPayload.textInput,
+                        imageFileNames: linkPayload.imageFileNames,
+                        videoFileName: linkPayload.videoFileName,
+                        extraContextText: linkPayload.extraContextText,
+                        sourceTag: linkPayload.sourceTag,
+                        resolvedSourceURL: permanentLink.isEmpty ? nil : permanentLink
+                    )
+                    await runImagesExtraction(images: images, sourceTag: "链接解析", extraContextText: combinedContext, cacheMeta: meta, replacingItemId: replacingItemId, retryPayloadOverride: resolvedPayload)
                     return
                 case .webContent(let extractedText, let coverImage, let meta):
                     MonitorManager.shared.reportPerf(source: "link_fetch", target: meta.platform.isEmpty ? initialPlatform : meta.platform, success: true, durationMs: linkMs)
                     let combinedText = [trimmedInput, extractedText]
                         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                         .joined(separator: "\n")
-                    try await processTextRecipe(text: combinedText, coverImage: coverImage, sourceTag: "链接解析", replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
+                    let permanentLink = OriginalRecipeLinkButton.canonicalPermanentURLString(from: meta.sourceURL)
+                    let resolvedPayload = PendingRetryPayload(
+                        kind: linkPayload.kind,
+                        textInput: linkPayload.textInput,
+                        imageFileNames: linkPayload.imageFileNames,
+                        videoFileName: linkPayload.videoFileName,
+                        extraContextText: linkPayload.extraContextText,
+                        sourceTag: linkPayload.sourceTag,
+                        resolvedSourceURL: permanentLink.isEmpty ? nil : permanentLink
+                    )
+                    do {
+                        try await processTextRecipe(text: combinedText, coverImage: coverImage, sourceTag: "链接解析", replacingItemId: replacingItemId, retryPayloadOverride: resolvedPayload)
+                    } catch {
+                        handleExtractionFailure(error, taskId: replacingItemId)
+                    }
                     return
                 }
             } catch {
@@ -623,36 +1016,47 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                     detail: "url=\(targetURL.host ?? "")",
                     durationMs: linkMs
                 )
-                print("⚠️ [RecipeAIWorkflowManager] Link fetch error: \(error)")
-                let nonURLText = stripURLs(from: trimmedInput)
-                if nonURLText.count >= 4 {
-                    do {
-                        try await processTextRecipe(text: trimmedInput, coverImage: nil, sourceTag: "链接解析", replacingItemId: replacingItemId, retryPayloadOverride: linkPayload)
-                        return
-                    } catch let llmErr {
-                        self.errorMessage = llmErr.localizedDescription
-                        PendingRecipeQueueManager.shared.updateItemStatus(id: replacingItemId, status: .failed, errorReason: llmErr.localizedDescription)
-                        RecipeDataManager.shared.showToast("❌ \(llmErr.localizedDescription)")
-                        UINotificationFeedbackGenerator().notificationOccurred(.error)
-                        return
-                    }
+                print("⚠️ [RecipeAIWorkflowManager] Link unreachable, skipping LLM: \(error)")
+                // 链接无法打开/失效：绝不回退请求大模型，退回本次额度、移除临时占位、弹窗提示并上报 parse_link_unreachable
+                AnalyticsManager.shared.track(eventName: "parse_link_unreachable", properties: [
+                    "kind": "link",
+                    "source_tag": "链接解析",
+                    "link_domain": targetURL.host ?? "",
+                    "platform": initialPlatform,
+                    "error_code": errCode,
+                    "error": errDesc,
+                    "duration_ms": linkMs
+                ])
+                CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+                PendingRecipeQueueManager.shared.remove(byId: replacingItemId)
+                if (error as NSError).code == 4131 {
+                    presentLinkErrorAlert(
+                        title: "图片数量超限",
+                        message: "图片数量超过 20 张，暂无法处理。"
+                    )
+                } else {
+                    presentLinkErrorAlert(
+                        title: "链接无法打开",
+                        message: "当前链接无法访问或已失效，请检查链接是否正确后重试。"
+                    )
                 }
-                self.errorMessage = "链接解析失败：\(error.localizedDescription)"
-                PendingRecipeQueueManager.shared.updateItemStatus(id: replacingItemId, status: .failed, errorReason: self.errorMessage)
-                RecipeDataManager.shared.showToast("❌ \(self.errorMessage!)")
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
                 return
             }
         } else {
-            let textPayload = retryPayloadOverride ?? PendingRetryPayload(kind: .text, textInput: trimmedInput, sourceTag: "文本导入")
-            do {
-                try await processTextRecipe(text: trimmedInput, coverImage: nil, sourceTag: "文本导入", replacingItemId: replacingItemId, retryPayloadOverride: textPayload)
-            } catch {
-                self.errorMessage = error.localizedDescription
-                PendingRecipeQueueManager.shared.updateItemStatus(id: replacingItemId, status: .failed, errorReason: error.localizedDescription)
-                RecipeDataManager.shared.showToast("❌ \(error.localizedDescription)")
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-            }
+            // 兜底拦截：非有效链接绝不请求大模型
+            AnalyticsManager.shared.track(eventName: "parse_not_link", properties: [
+                "kind": "link",
+                "source_tag": "链接解析",
+                "input_length": trimmedInput.count,
+                "error": "not_a_valid_link"
+            ])
+            CookyCloudSyncManager.shared.refundParseQuotaIfNeeded()
+            PendingRecipeQueueManager.shared.remove(byId: replacingItemId)
+            presentLinkErrorAlert(
+                title: "非有效链接",
+                message: "当前输入的内容不是有效网页链接，请粘贴小红书、抖音、B站或下厨房等平台的分享链接。"
+            )
+            return
         }
     }
     
@@ -694,6 +1098,21 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                 existingId: replacingItemId
             )
             enqueueOrReplace(nonFoodItem, replacingItemId: replacingItemId)
+            let extractedUrl = Self.extractFirstValidWebURL(from: text)
+            let canonical = extractedUrl.map { LinkParsingEngine.canonicalCacheKey(for: $0) }
+            LLMRecipeClient.shared.reportRecipeCacheAndLog(
+                taskId: nonFoodItem.id,
+                urlKey: canonical?.key ?? "",
+                platform: canonical?.platform ?? "",
+                sourceUrl: extractedUrl?.absoluteString ?? "",
+                dishName: "非食物",
+                kind: "link",
+                inputType: "link",
+                input: extractedUrl?.absoluteString ?? "",
+                status: "non_recipe",
+                errorMessage: reason,
+                durationMs: 0
+            )
             self.errorMessage = reason
             self.statusMessage = "⚠️ \(reason)"
             RecipeDataManager.shared.showToast("⚠️ 非食物内容：\(reason)")
@@ -710,7 +1129,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
     ) -> PendingRecipeItem {
         PendingRecipeItem(
             title: title,
-            englishTitle: "Parsing Recipe...",
+            englishTitle: "",
             subtitle: subtitle,
             descriptionText: subtitle,
             cookingTime: "--",
@@ -767,6 +1186,13 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         )
     }
     
+    private static func loadVideoDurationSeconds(url: URL) async -> Double? {
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration) else { return nil }
+        let sec = CMTimeGetSeconds(duration)
+        return (sec.isFinite && sec > 0) ? sec : nil
+    }
+
     private func extractFirstVideoFrameData(videoURL: URL) async -> Data? {
         await Task.detached(priority: .utility) {
             let asset = AVURLAsset(url: videoURL)
@@ -787,10 +1213,10 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         existingId: String? = nil
     ) async throws -> PendingRecipeItem {
         let coverSpec = raw.cover_frame?.spec
-        let rawSteps = Array((raw.steps ?? []).prefix(15))
+        let rawSteps = Array((raw.steps ?? []).prefix(30))
         let stepSpecs = rawSteps.map { $0.frame_spec }
         
-        // 在后台线程执行视频帧解码与 ROI 裁剪，并限制 maximumSize 防止 4K 视频爆内存
+        // 在后台线程执行视频帧解码（保留完整原始画面与比例，不做 ROI 裁切），并限制 maximumSize 防止 4K 视频爆内存
         let (coverData, stepImageDatas): (Data?, [Data?]) = await Task.detached(priority: .userInitiated) {
             let asset = AVURLAsset(url: videoURL)
             let generator = AVAssetImageGenerator(asset: asset)
@@ -802,7 +1228,6 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             func extractVideoFrame(spec: String?, fallbackSec: Double?) -> Data? {
                 return autoreleasepool {
                     var targetSec: Double? = fallbackSec
-                    var roiCoords: [Double]? = nil
                     
                     if let spec = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty {
                         let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
@@ -810,32 +1235,12 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                         if let parsedSec = Double(timeAndROI[0].trimmingCharacters(in: .whitespaces)) {
                             targetSec = parsedSec
                         }
-                        if timeAndROI.count == 2 {
-                            let coords = timeAndROI[1].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                            if coords.count == 4 {
-                                roiCoords = coords
-                            }
-                        }
                     }
                     
                     guard let sec = targetSec, sec >= 0 else { return nil }
                     let time = CMTime(seconds: sec, preferredTimescale: 600)
-                    guard var cgImg = try? generator.copyCGImage(at: time, actualTime: nil) else {
+                    guard let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) else {
                         return nil
-                    }
-                    
-                    if let coords = roiCoords {
-                        let w = CGFloat(cgImg.width)
-                        let h = CGFloat(cgImg.height)
-                        let pixelRect = CGRect(
-                            x: max(0, min(w - 1, coords[0] * w)),
-                            y: max(0, min(h - 1, coords[1] * h)),
-                            width: max(1, min(w, coords[2] * w)),
-                            height: max(1, min(h, coords[3] * h))
-                        ).integral
-                        if let cropped = cgImg.cropping(to: pixelRect) {
-                            cgImg = cropped
-                        }
                     }
                     return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.85)
                 }
@@ -923,9 +1328,12 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         images: [UIImage],
         sourceTag: String,
         retryPayload: PendingRetryPayload? = nil,
-        existingId: String? = nil
+        existingId: String? = nil,
+        excludedSourceIndices: Set<Int> = []
     ) -> PendingRecipeItem {
-        let coverData = extractPhotoData(spec: raw.cover_frame?.spec, images: images, fallbackIndex: 0)
+        let validZeroBasedIndices = (0..<images.count).filter { !excludedSourceIndices.contains($0 + 1) }
+        let coverFallback = validZeroBasedIndices.first ?? 0
+        let coverData = extractPhotoData(spec: raw.cover_frame?.spec, images: images, fallbackIndex: coverFallback)
         
         let mainList = (raw.ingredients?.main ?? []).map { item in
             PendingRecipeItem.RecipeIngredientItem(
@@ -955,10 +1363,20 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         }
         
         var stepItems: [PendingRecipeItem.RecipeStepItem] = []
-        let rawSteps = Array((raw.steps ?? []).prefix(15))
+        let rawSteps = Array((raw.steps ?? []).prefix(30))
+        let stepFallbackPool = validZeroBasedIndices.dropFirst()
+        let isSingleCapturedPhoto = (images.count == 1 && sourceTag.contains("拍照"))
         for (idx, st) in rawSteps.enumerated() {
-            let fallbackIdx: Int? = (images.count > 1 && idx + 1 < images.count) ? (idx + 1) : nil
-            let stepData = extractPhotoData(spec: st.frame_spec, images: images, fallbackIndex: fallbackIdx)
+            // 用户拍摄的单张照片（或单张非拼图照片）：步骤不配图，避免把成品封面图重复贴到每一步和「开始制作」里
+            let hasSubGridROI = (st.frame_spec?.contains("@") ?? false)
+            let suppressStepImage = isSingleCapturedPhoto || (images.count == 1 && !hasSubGridROI)
+            // 仅当模型未提供 frame_spec（nil）时才按有效图顺序兜底；模型显式留空 "" 时保持留空，避免张冠李戴
+            let fallbackIdx: Int? = {
+                guard !suppressStepImage, st.frame_spec == nil else { return nil }
+                guard images.count > 1, idx < stepFallbackPool.count else { return nil }
+                return stepFallbackPool[stepFallbackPool.index(stepFallbackPool.startIndex, offsetBy: idx)]
+            }()
+            let stepData: Data? = suppressStepImage ? nil : extractPhotoData(spec: st.frame_spec, images: images, fallbackIndex: fallbackIdx)
             stepItems.append(PendingRecipeItem.RecipeStepItem(
                 number: st.number ?? String(format: "%02d", idx + 1),
                 stage: st.stage,
@@ -1025,6 +1443,121 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         ]
     }
     
+    /// 将 Stage 2 输出的拼图子图引用（如 `img_04_1` / `#04-1`）归一化为标准 `img_04@x,y,w,h` 以兼容缓存与老版本客户端
+    private func canonicalizeCollageFrameSpecs(
+        _ output: RawLLMRecipeOutput,
+        photos: [ProcessedRecipePhoto],
+        recommendedCoverIndex: Int?
+    ) -> RawLLMRecipeOutput {
+        var lookup: [String: ProcessedRecipePhoto] = [:]
+        for p in photos {
+            lookup[p.specId.lowercased()] = p
+        }
+
+        func rewriteSpec(_ spec: String?, defaultPrefix: String) -> String? {
+            guard let rawSpec = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSpec.isEmpty else {
+                return spec
+            }
+            let mainAndROI = rawSpec.split(separator: "@", maxSplits: 1).map(String.init)
+            let beforeAt = mainAndROI[0]
+            let colonParts = beforeAt.split(separator: ":", maxSplits: 1).map(String.init)
+            let prefix = colonParts.count == 2 ? colonParts[0] : defaultPrefix
+            let core = colonParts.count == 2 ? colonParts[1] : colonParts[0]
+
+            var matchedPhoto: ProcessedRecipePhoto? = nil
+            if let range = core.range(of: #"img_(\d+)_(\d+)"#, options: .regularExpression) {
+                let token = String(core[range])
+                let nums = token.replacingOccurrences(of: "img_", with: "").split(separator: "_").compactMap { Int($0) }
+                if nums.count == 2 {
+                    let key = String(format: "img_%02d_%d", nums[0], nums[1])
+                    matchedPhoto = lookup[key]
+                }
+            } else if let range = core.range(of: #"#(\d+)-(\d+)"#, options: .regularExpression) {
+                let token = String(core[range]).dropFirst()
+                let nums = token.split(separator: "-").compactMap { Int($0) }
+                if nums.count == 2 {
+                    let key = String(format: "img_%02d_%d", nums[0], nums[1])
+                    matchedPhoto = lookup[key]
+                }
+            }
+
+            guard let photo = matchedPhoto, let outer = photo.normalizedCropRect else {
+                // 未经 Stage 1 切分的整图（封面、合集卡、不对称拼图等）一律剥离模型可能自行编造或截断的 @x,y,w,h 坐标，保留完整原图
+                if let range = core.range(of: #"img_(\d+)"#, options: .regularExpression),
+                   let idx = Int(core[range].replacingOccurrences(of: "img_", with: "")), idx >= 1 {
+                    return String(format: "%@:img_%02d", prefix, idx)
+                }
+                return beforeAt
+            }
+
+            var finalRect = outer
+            if mainAndROI.count == 2 {
+                let parts = mainAndROI[1].split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                if parts.count == 4 {
+                    let ix = max(0.0, min(1.0, parts[0]))
+                    let iy = max(0.0, min(1.0, parts[1]))
+                    let iw = max(0.05, min(1.0 - ix, parts[2]))
+                    let ih = max(0.05, min(1.0 - iy, parts[3]))
+                    finalRect = CGRect(
+                        x: outer.origin.x + ix * outer.size.width,
+                        y: outer.origin.y + iy * outer.size.height,
+                        width: iw * outer.size.width,
+                        height: ih * outer.size.height
+                    )
+                }
+            }
+            return String(
+                format: "%@:img_%02d@%.4f,%.4f,%.4f,%.4f",
+                prefix,
+                photo.sourceImageIndex,
+                finalRect.origin.x,
+                finalRect.origin.y,
+                finalRect.size.width,
+                finalRect.size.height
+            )
+        }
+
+        let canonicalCover: RawLLMRecipeOutput.RawCoverFrame? = {
+            let curSpec = output.cover_frame?.spec?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !curSpec.isEmpty {
+                let rewritten = rewriteSpec(curSpec, defaultPrefix: "cover_main")
+                return RawLLMRecipeOutput.RawCoverFrame(spec: rewritten, description: output.cover_frame?.description)
+            }
+            if let recIdx = recommendedCoverIndex, recIdx >= 1 {
+                let spec = String(format: "cover_main:img_%02d", recIdx)
+                return RawLLMRecipeOutput.RawCoverFrame(spec: spec, description: output.cover_frame?.description)
+            }
+            return output.cover_frame
+        }()
+
+        let canonicalSteps = output.steps?.enumerated().map { idx, st in
+            let fallbackPrefix = String(format: "step%02d", idx + 1)
+            return RawLLMRecipeOutput.RawStep(
+                number: st.number,
+                stage: st.stage,
+                title: st.title,
+                duration_badge: st.duration_badge,
+                text: st.text,
+                frame_spec: rewriteSpec(st.frame_spec, defaultPrefix: fallbackPrefix)
+            )
+        }
+
+        return RawLLMRecipeOutput(
+            category: output.category,
+            reason: output.reason,
+            is_ai_generated: output.is_ai_generated,
+            name: output.name,
+            englishName: output.englishName,
+            subtitle: output.subtitle,
+            description: output.description,
+            cover_frame: canonicalCover,
+            metrics: output.metrics,
+            ingredients: output.ingredients,
+            steps: canonicalSteps,
+            chefs_notes: output.chefs_notes
+        )
+    }
+
     private func extractPhotoData(spec: String?, images: [UIImage], fallbackIndex: Int?) -> Data? {
         guard !images.isEmpty else { return nil }
         var chosenImage: UIImage? = nil
@@ -1056,24 +1589,56 @@ public final class RecipeAIWorkflowManager: ObservableObject {
         }
         guard let target = chosenImage else { return nil }
         
-        if let roi = roiRect, let cg = target.cgImage {
-            let pxRect = CGRect(
-                x: roi.origin.x * CGFloat(cg.width),
-                y: roi.origin.y * CGFloat(cg.height),
-                width: roi.size.width * CGFloat(cg.width),
-                height: roi.size.height * CGFloat(cg.height)
-            ).integral
-            if let cropped = cg.cropping(to: pxRect) {
-                return UIImage(cgImage: cropped, scale: target.scale, orientation: target.imageOrientation).jpegData(compressionQuality: 0.85)
+        if let roi = roiRect {
+            let upright = PhotoStitchProcessor.normalizeUpImage(target)
+            if let cg = upright.cgImage {
+                let pxRect = CGRect(
+                    x: roi.origin.x * CGFloat(cg.width),
+                    y: roi.origin.y * CGFloat(cg.height),
+                    width: roi.size.width * CGFloat(cg.width),
+                    height: roi.size.height * CGFloat(cg.height)
+                ).integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                if pxRect.width >= 1, pxRect.height >= 1, let cropped = cg.cropping(to: pxRect) {
+                    return UIImage(cgImage: cropped, scale: 1.0, orientation: .up).jpegData(compressionQuality: 0.85)
+                }
             }
         }
         return target.jpegData(compressionQuality: 0.85)
     }
     
+    /// 严格提取文本中第一个有效网页 URL（仅允许 http/https 且包含合法域名，排除 mailto、纯文本或畸形地址）
+    public static func extractFirstValidWebURL(from text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return nil
+        }
+        let matches = detector.matches(in: trimmed, options: [], range: NSRange(location: 0, length: trimmed.utf16.count))
+        for match in matches {
+            guard let url = match.url,
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = url.host?.lowercased(),
+                  !host.isEmpty,
+                  host.contains("."),
+                  !host.hasPrefix("."),
+                  !host.hasSuffix(".") else {
+                continue
+            }
+            let parts = host.split(separator: ".")
+            guard parts.count >= 2,
+                  let tld = parts.last,
+                  tld.count >= 2,
+                  tld.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+                continue
+            }
+            return url
+        }
+        return nil
+    }
+
     private func extractFirstURL(from text: String) -> URL? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        let matches = detector?.matches(in: text, options: [], range: NSRange(location: 0, length: text.utf16.count))
-        return matches?.first?.url
+        Self.extractFirstValidWebURL(from: text)
     }
     
     private func upgradeToHTTPSIfNeeded(_ url: URL) -> URL {

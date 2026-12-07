@@ -78,7 +78,7 @@ public struct GooeyImportMenu: View {
             // (2) 图库（中）
             PhotosPicker(
                 selection: $selectedPhotosItems,
-                maxSelectionCount: 9,
+                maxSelectionCount: 20,
                 matching: .any(of: [.images, .videos]),
                 photoLibrary: .shared()
             ) {

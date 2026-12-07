@@ -17,6 +17,7 @@ public struct PendingRetryPayload: Codable {
     public let videoFileName: String?
     public let extraContextText: String?
     public let sourceTag: String
+    public let resolvedSourceURL: String?
     
     public init(
         kind: Kind,
@@ -24,7 +25,8 @@ public struct PendingRetryPayload: Codable {
         imageFileNames: [String]? = nil,
         videoFileName: String? = nil,
         extraContextText: String? = nil,
-        sourceTag: String
+        sourceTag: String,
+        resolvedSourceURL: String? = nil
     ) {
         self.kind = kind
         self.textInput = textInput
@@ -32,6 +34,7 @@ public struct PendingRetryPayload: Codable {
         self.videoFileName = videoFileName
         self.extraContextText = extraContextText
         self.sourceTag = sourceTag
+        self.resolvedSourceURL = resolvedSourceURL
     }
 }
 
@@ -144,6 +147,38 @@ public struct PendingRecipeItem: Identifiable, Codable {
     
     public var isPendingOrActive: Bool {
         status == .queued || status == .processing
+    }
+
+    /// 从重试载荷或副标题/描述中提取原始网页链接（http/https）
+    public var extractedSourceURL: URL? {
+        let candidates = [
+            retryPayload?.resolvedSourceURL,
+            retryPayload?.textInput,
+            retryPayload?.extraContextText,
+            subtitle,
+            descriptionText
+        ]
+        for rawOpt in candidates {
+            guard let raw = rawOpt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                continue
+            }
+            if let direct = URL(string: raw),
+               let scheme = direct.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                return direct
+            }
+            if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+                let range = NSRange(raw.startIndex..., in: raw)
+                for match in detector.matches(in: raw, options: [], range: range) {
+                    if let url = match.url,
+                       let scheme = url.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        return url
+                    }
+                }
+            }
+        }
+        return nil
     }
     
     public struct RecipeIngredientItem: Codable, Identifiable {
@@ -311,6 +346,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
     }
     
     private let storageKey = "com.flamingowt.pending_recipe_queue"
+    private var cancelledIds: Set<String> = []
     
     private init() {
         loadPersistedQueue()
@@ -331,6 +367,10 @@ public final class PendingRecipeQueueManager: ObservableObject {
     }
     
     public func replaceItem(id: String, with newItem: PendingRecipeItem) {
+        if cancelledIds.contains(id) {
+            PendingRetryStorage.cleanup(payload: newItem.retryPayload)
+            return
+        }
         withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
             if let idx = pendingItems.firstIndex(where: { $0.id == id }) {
                 pendingItems[idx] = newItem
@@ -341,9 +381,28 @@ public final class PendingRecipeQueueManager: ObservableObject {
         persistQueue()
     }
     
+    public func markCancelled(id: String) {
+        cancelledIds.insert(id)
+        remove(byId: id)
+    }
+    
+    public func isCancelled(id: String) -> Bool {
+        cancelledIds.contains(id)
+    }
+    
     public func updateItemStatus(id: String, status: PendingTaskStatus, errorReason: String? = nil) {
         guard let idx = pendingItems.firstIndex(where: { $0.id == id }) else { return }
         pendingItems[idx] = pendingItems[idx].withStatus(status, errorReason: errorReason)
+        persistQueue()
+    }
+    
+    /// 将指定条目移至待入库列表最顶部（用于「重新识别」后置顶显示）
+    public func moveToTop(id: String) {
+        guard let idx = pendingItems.firstIndex(where: { $0.id == id }), idx > 0 else { return }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            let item = pendingItems.remove(at: idx)
+            pendingItems.insert(item, at: 0)
+        }
         persistQueue()
     }
     
@@ -359,7 +418,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
         if let target = pendingItems.first(where: { $0.id == id }) {
             PendingRetryStorage.cleanup(payload: target.retryPayload)
         }
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+        withAnimation(.easeInOut(duration: 0.52)) {
             pendingItems.removeAll(where: { $0.id == id })
         }
         persistQueue()
@@ -367,6 +426,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
     
     /// 按类别正式入库加入用户的菜单库
     public func commitToCategory(item: PendingRecipeItem, categoryId: String) {
+        LLMRecipeClient.shared.updateAuditLogStatus(taskId: item.id, status: "committed")
         AnalyticsManager.shared.track(eventName: "pending_commit", properties: [
             "title": item.title,
             "category_id": categoryId,
@@ -404,7 +464,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
             )
         }
         let customSteps: [DishStepItem] = item.steps.map { step in
-            var stepImageName = resolvedImageName
+            var stepImageName = ""
             if let stepData = step.stepImageData, UIImage(data: stepData) != nil {
                 let fileName = "custom_dish_\(item.id)_step_\(step.number).jpg"
                 if let fileURL = getDocumentsDirectory()?.appendingPathComponent(fileName),
@@ -437,7 +497,7 @@ public final class PendingRecipeQueueManager: ObservableObject {
             customChefNotes: item.chefNotes.isEmpty ? nil : item.chefNotes,
             customDifficulty: item.difficulty,
             isAIGenerated: item.isAIGenerated,
-            sourceURL: item.retryPayload?.textInput ?? item.retryPayload?.extraContextText
+            sourceURL: item.retryPayload?.resolvedSourceURL ?? item.retryPayload?.textInput ?? item.retryPayload?.extraContextText
         )
         
         // 4. 正式录入 RecipeDataManager
@@ -450,6 +510,12 @@ public final class PendingRecipeQueueManager: ObservableObject {
     }
     
     // MARK: - Persistence
+    /// 静默替换待入库队列（用于切换游客模式/恢复账号快照，不删除本地重试素材磁盘缓存）
+    public func replaceItemsSilently(_ items: [PendingRecipeItem]) {
+        self.pendingItems = items
+        persistQueue()
+    }
+
     private var queueFileURL: URL? {
         getDocumentsDirectory()?.appendingPathComponent("pending_recipe_queue.json")
     }

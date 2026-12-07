@@ -18,8 +18,15 @@ const {
   hashPassword,
   verifyPassword,
 } = require("./db");
+const {
+  buildRecordName,
+  getCloudKitSyncStatus,
+  syncIngredientsToCloudKit,
+  startCloudKitDailySyncJob,
+} = require("./cloudkit_public");
 const { UPLOAD_DIR, getStorageMode, saveIngredientImage } = require("./storage");
 const { pullOnce, startSyncWorker, getSyncStatus } = require("./sync");
+const { getTosConfig, createBatchUploadUrls, expandTosImageUrlsInMessages } = require("./tos_signer");
 
 const PORT = parseInt(process.env.PORT || "8787", 10);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "cooky123";
@@ -27,7 +34,7 @@ const SYNC_SECRET = (process.env.SYNC_SECRET || ADMIN_PASSWORD).trim();
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "12mb" }));
 
 // Global API Performance & 5xx Error Interceptor (RED metrics)
 function normalizeRouteTarget(method, urlPath) {
@@ -128,6 +135,21 @@ function requireRole(...allowedRoles) {
   };
 }
 
+function requireSuperAdminPassword(req, res, next) {
+  if (!req.adminUser || req.adminUser.role !== "super_admin") {
+    return res.status(403).json({ error: "仅超级管理员（super_admin）可执行手动上线/同步操作" });
+  }
+  const pwd = String(req.body?.admin_password || req.headers["x-admin-password"] || "");
+  if (!pwd) {
+    return res.status(403).json({ error: "请输入超级管理员密码以确认上线操作" });
+  }
+  const userRow = db.prepare("SELECT password_hash FROM admin_users WHERE id = ? AND status = 'active'").get(req.adminUser.id);
+  if (!userRow || !verifyPassword(pwd, userRow.password_hash)) {
+    return res.status(403).json({ error: "超级管理员密码错误，操作已拒绝" });
+  }
+  next();
+}
+
 function userCanAccessApp(user, appId) {
   if (!user) return false;
   if (user.role === "super_admin" || user.allowed_apps === "*") return true;
@@ -201,7 +223,7 @@ app.get("/health", (_req, res) => {
 // ============================================================
 
 // Fetch active Prompt & App config
-app.get("/api/v1/config", (_req, res) => {
+app.get("/api/v1/config", (req, res) => {
   const cfg = db.prepare("SELECT * FROM app_configs WHERE is_active = 1 ORDER BY id DESC LIMIT 1").get();
   const ingredientsVersion = parseInt(getSetting("ingredients_version", "1"), 10) || 1;
   if (!cfg) {
@@ -212,12 +234,20 @@ app.get("/api/v1/config", (_req, res) => {
     rules = JSON.parse(cfg.link_parsing_rules || "{}");
   } catch (_) {}
 
+  const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+  const hostHeader = req.headers["x-forwarded-host"] || req.get("host") || "cooky.feidao-digital.cn";
+  const proxyEndpoint = `${proto}://${hostHeader}/api/v1/llm/chat`;
+  const activeLlmAccount = db
+    .prepare("SELECT model_name FROM llm_accounts WHERE is_active = 1 AND is_enabled = 1 ORDER BY id DESC LIMIT 1")
+    .get();
+
   res.json({
     promptVersion: cfg.version,
     promptTemplate: cfg.prompt_template,
-    llmEndpoint: cfg.llm_endpoint,
-    llmModelName: cfg.llm_model_name,
-    llmApiKey: cfg.llm_api_key || "",
+    stage1PromptTemplate: cfg.stage1_prompt_template || "",
+    llmEndpoint: proxyEndpoint,
+    llmModelName: activeLlmAccount?.model_name || cfg.llm_model_name,
+    llmApiKey: "", // 安全规范：大模型 API Key 仅存 ECS 服务端，永不下发客户端
     enablePureFoodInference: Boolean(cfg.enable_pure_food_inference),
     maxSamplingFrames: cfg.max_sampling_frames,
     linkParsingRules: rules,
@@ -298,17 +328,17 @@ app.get("/api/v1/ingredients/manifest", (req, res) => {
   const rawIngRows = db
     .prepare(
       isPreview
-        ? `SELECT name, english_name, category, icon_name, image_url, publish_status, draft_payload_json
+        ? `SELECT name, english_name, category, icon_name, image_url, updated_version, cloudkit_synced_version, cloudkit_record_name, publish_status, draft_payload_json
            FROM ingredients
            WHERE publish_status != 'pending_delete'
              AND (is_builtin = 0 OR image_url != '' OR publish_status = 'draft' OR draft_payload_json != '')
            ORDER BY id ASC`
         : fullSync
-          ? `SELECT name, english_name, category, icon_name, image_url, publish_status, draft_payload_json
+          ? `SELECT name, english_name, category, icon_name, image_url, updated_version, cloudkit_synced_version, cloudkit_record_name, publish_status, draft_payload_json
              FROM ingredients
              WHERE (is_builtin = 0 OR image_url != '') AND publish_status != 'draft'
              ORDER BY id ASC`
-          : `SELECT name, english_name, category, icon_name, image_url, publish_status, draft_payload_json
+          : `SELECT name, english_name, category, icon_name, image_url, updated_version, cloudkit_synced_version, cloudkit_record_name, publish_status, draft_payload_json
              FROM ingredients
              WHERE (is_builtin = 0 OR image_url != '') AND publish_status != 'draft' AND updated_version > ?
              ORDER BY id ASC`
@@ -331,12 +361,16 @@ app.get("/api/v1/ingredients/manifest", (req, res) => {
         if (d.image_url) imageUrl = d.image_url;
       } catch (_) {}
     }
+    const ckRecordName = row.cloudkit_record_name || (iconName ? buildRecordName(iconName, name) : "");
     return {
       name,
       englishName,
       category,
       iconName,
       imageUrl: resolveImageUrl(req, imageUrl),
+      updatedVersion: row.updated_version || currentVersion,
+      cloudkitRecordName: ckRecordName,
+      cloudkitSyncedVersion: row.cloudkit_synced_version || 0,
     };
   });
 
@@ -602,19 +636,63 @@ app.post("/api/v1/analytics/events", (req, res) => {
         );
       }
 
-      if (eventName === "parse_result" || eventName === "parse_non_food" || eventName === "pending_reprocess_click") {
+      if (
+        eventName === "push_permission_result" ||
+        eventName === "push_scheduled" ||
+        eventName === "push_open" ||
+        eventName === "push_conversion"
+      ) {
+        const pushEventTypeMap = {
+          push_permission_result: "permission_result",
+          push_scheduled: "scheduled",
+          push_open: "opened",
+          push_conversion: "converted",
+        };
+        const pEventType = pushEventTypeMap[eventName] || eventName;
+        const pType = String(props.type || props.push_type || "");
+        const triggerSource = String(props.trigger_source || "");
+        const granted = props.granted === true || props.granted === 1 || props.granted === "true" ? 1 : 0;
+        const dishId = String(props.dish_id || "");
+        const dishName = String(props.dish_name || "");
+        const scheduledHour = props.hour !== undefined ? (parseInt(props.hour, 10) || 0) : -1;
+        const delayMinutes = parseInt(props.delay_minutes || 0, 10) || 0;
+        const convAction = String(props.conversion_action || props.action || "");
+        try {
+          db.prepare(`
+            INSERT INTO analytics_push_events (
+              app_id, device_id, event_type, push_type, trigger_source, granted,
+              dish_id, dish_name, scheduled_hour, delay_minutes, conversion_action
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            appId, deviceId, pEventType, pType, triggerSource, granted,
+            dishId, dishName, scheduledHour, delayMinutes, convAction
+          );
+        } catch (_) {}
+      }
+
+      if (
+        eventName === "parse_result" ||
+        eventName === "parse_non_food" ||
+        eventName === "parse_not_link" ||
+        eventName === "parse_link_unreachable" ||
+        eventName === "pending_reprocess_click"
+      ) {
         const status =
           eventName === "parse_non_food"
             ? "nonFood"
-            : eventName === "pending_reprocess_click"
-              ? "reprocess"
-              : (props.status || (props.success === true ? "completed" : "failed"));
+            : eventName === "parse_not_link"
+              ? "notLink"
+              : eventName === "parse_link_unreachable"
+                ? "linkError"
+                : eventName === "pending_reprocess_click"
+                  ? "reprocess"
+                  : (props.status || (props.success === true ? "completed" : "failed"));
         insertParseJobStmt.run(
           appId,
           deviceId,
           sessionId,
           promptVersion,
-          String(props.kind || ""),
+          String(props.kind || "link"),
           String(props.source_tag || ""),
           String(props.link_domain || ""),
           String(status),
@@ -1110,11 +1188,13 @@ app.get("/admin/api/analytics/overview", requireAdmin, (req, res) => {
   const promptQualityStats = db
     .prepare(
       `SELECT prompt_version,
-              SUM(CASE WHEN is_reprocess = 0 THEN 1 ELSE 0 END) AS total_parses,
+              SUM(CASE WHEN is_reprocess = 0 AND status NOT IN ('notLink', 'linkError') THEN 1 ELSE 0 END) AS total_parses,
               SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS success_parses,
               SUM(CASE WHEN status = 'nonFood' THEN 1 ELSE 0 END) AS non_food_count,
+              SUM(CASE WHEN status = 'notLink' THEN 1 ELSE 0 END) AS not_link_count,
+              SUM(CASE WHEN status = 'linkError' THEN 1 ELSE 0 END) AS link_error_count,
               SUM(is_reprocess) AS reprocess_count,
-              ROUND(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END)) AS avg_duration_ms
+              ROUND(AVG(CASE WHEN duration_ms > 0 AND status NOT IN ('notLink', 'linkError') THEN duration_ms END)) AS avg_duration_ms
        FROM analytics_parse_jobs
        WHERE created_at >= datetime('now', ?)${appWhere}
        GROUP BY prompt_version
@@ -1395,12 +1475,14 @@ const DB_TABLE_DOCS = {
   admin_sessions: "中台管理员登录会话 Token 表",
   recipe_url_cache: "菜谱链接解析结果缓存表（相同链接秒级命中，免重复调用大模型）",
   llm_parse_logs: "大模型输入输出审计日志表（记录上下文、OCR、输出 JSON 与耗时）",
+  llm_accounts: "大模型账号与 API Key 管理表（ECS 代理主备调度与额度统计，密钥已脱敏）",
   media_archive_tasks: "NAS 媒体冷归档任务队列表（ECS 临时中转与本地 NAS 同步状态）",
   monitor_error_events: "客户端与服务端异常/崩溃错误采集表",
   monitor_perf_samples: "接口耗时与性能采样记录表（用于 P95/P99 监控）",
   monitor_host_metrics: "服务器主机资源监控表（CPU、内存、磁盘、网络负载时序数据）",
   monitor_alerts: "监控告警事件记录表（触发阈值、级别与恢复状态）",
   user_feedbacks: "用户意见反馈表（记录客户端提交的建议、Bug 反馈、菜谱纠错及处理状态）",
+  analytics_push_events: "推送通知效果与转化归因表（记录通知权限同意率、各场景排程、打开率 CTR 及 2 小时内下厨转化）",
 };
 
 const DB_COLUMN_DOCS = {
@@ -1492,6 +1574,7 @@ const COOKY_ONLY_TABLES = new Set([
   "missing_ingredient_devices",
   "recipe_url_cache",
   "llm_parse_logs",
+  "llm_accounts",
   "media_archive_tasks",
   "settings",
   "ip_geo_cache",
@@ -1575,9 +1658,21 @@ app.get("/admin/api/db/table/:name", requireAdmin, requireRole("super_admin"), (
   const whereSql = whereParts.length ? "WHERE " + whereParts.join(" AND ") : "";
 
   const total = db.prepare(`SELECT COUNT(*) AS c FROM "${tableName}" ${whereSql}`).get(...params).c;
-  const rows = db
+  const rawRows = db
     .prepare(`SELECT * FROM "${tableName}" ${whereSql} ORDER BY ${orderCol} LIMIT ? OFFSET ?`)
     .all(...params, pageSize, offset);
+
+  const rows = rawRows.map((row) => {
+    if (!row || typeof row !== "object") return row;
+    const copy = { ...row };
+    if (Object.prototype.hasOwnProperty.call(copy, "api_key") && copy.api_key) {
+      copy.api_key = maskApiKey(copy.api_key);
+    }
+    if (Object.prototype.hasOwnProperty.call(copy, "llm_api_key") && copy.llm_api_key) {
+      copy.llm_api_key = maskApiKey(copy.llm_api_key);
+    }
+    return copy;
+  });
 
   res.json({
     table: tableName,
@@ -1655,6 +1750,7 @@ app.post("/admin/api/configs", requireAdmin, requireRole("super_admin"), (req, r
     llm_model_name,
     llm_api_key = "",
     prompt_template,
+    stage1_prompt_template = "",
     link_parsing_rules = {},
     enable_pure_food_inference = true,
     max_sampling_frames = 36,
@@ -1674,10 +1770,10 @@ app.post("/admin/api/configs", requireAdmin, requireRole("super_admin"), (req, r
       .prepare(`
       INSERT INTO app_configs (
         version, llm_endpoint, llm_model_name, llm_api_key,
-        prompt_template, link_parsing_rules,
+        prompt_template, stage1_prompt_template, link_parsing_rules,
         enable_pure_food_inference, max_sampling_frames,
         is_active, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
       .run(
         String(version).trim(),
@@ -1685,6 +1781,7 @@ app.post("/admin/api/configs", requireAdmin, requireRole("super_admin"), (req, r
         String(llm_model_name || "doubao-seed-2-1-lite-260915").trim(),
         String(llm_api_key || "").trim(),
         String(prompt_template),
+        String(stage1_prompt_template || ""),
         typeof link_parsing_rules === "string" ? link_parsing_rules : JSON.stringify(link_parsing_rules || {}),
         enable_pure_food_inference ? 1 : 0,
         parseInt(max_sampling_frames, 10) || 36,
@@ -1698,7 +1795,7 @@ app.post("/admin/api/configs", requireAdmin, requireRole("super_admin"), (req, r
   res.json({ ok: true, id });
 });
 
-app.post("/admin/api/configs/:id/activate", requireAdmin, requireRole("super_admin"), (req, res) => {
+app.post("/admin/api/configs/:id/activate", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
   const id = parseInt(req.params.id, 10);
   const exists = db.prepare("SELECT id FROM app_configs WHERE id = ?").get(id);
   if (!exists) return res.status(404).json({ error: "Config not found" });
@@ -2109,7 +2206,7 @@ app.get("/admin/api/ingredients/drafts", requireAdmin, (req, res) => {
   });
 });
 
-app.post("/admin/api/ingredients/publish", requireAdmin, requireRole("super_admin"), (req, res) => {
+app.post("/admin/api/ingredients/publish", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
   const note = String(req.body?.note || "").trim();
   const nextVer = (parseInt(getSetting("ingredients_version", "1"), 10) || 1) + 1;
 
@@ -2249,7 +2346,7 @@ app.get("/admin/api/ingredients/history", requireAdmin, (_req, res) => {
   res.json({ currentVersion, snapshots: rows });
 });
 
-app.post("/admin/api/ingredients/rollback/:version", requireAdmin, requireRole("super_admin"), (req, res) => {
+app.post("/admin/api/ingredients/rollback/:version", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
   const targetVersion = parseInt(req.params.version, 10);
   const newVersion = restoreIngredientSnapshot(targetVersion);
   if (!newVersion) {
@@ -2545,7 +2642,7 @@ app.get("/admin/api/sync/status", requireAdmin, (_req, res) => {
   res.json(getSyncStatus());
 });
 
-app.post("/admin/api/sync/now", requireAdmin, async (_req, res) => {
+app.post("/admin/api/sync/now", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, async (_req, res) => {
   const result = await pullOnce();
   res.json(result);
 });
@@ -2601,22 +2698,155 @@ app.get("/api/v1/recipes/cache", (req, res) => {
   });
 });
 
+function normalizeLinkSource(rawPlatform, urlKey = "", sourceUrl = "") {
+  const candidates = [rawPlatform, urlKey.includes(":") ? urlKey.split(":")[0] : ""].map((s) => String(s || "").toLowerCase().trim());
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c === "xhs" || c === "xiaohongshu") return "xhs";
+    if (c === "dy" || c === "douyin") return "dy";
+    if (c === "bili" || c === "bilibili") return "bili";
+    if (c === "xcf" || c === "xiachufang") return "xcf";
+    if (c === "web") return "web";
+    return c;
+  }
+  const u = String(sourceUrl || "").toLowerCase();
+  if (u.includes("xiaohongshu.com") || u.includes("xhslink.com")) return "xhs";
+  if (u.includes("douyin.com") || u.includes("iesdouyin.com")) return "dy";
+  if (u.includes("bilibili.com") || u.includes("b23.tv")) return "bili";
+  if (u.includes("xiachufang.com")) return "xcf";
+  return u ? "web" : "";
+}
+
+function extractContentId(urlKey = "", sourceUrl = "") {
+  const k = String(urlKey || "").trim();
+  if (k.includes(":")) {
+    const after = k.slice(k.indexOf(":") + 1).trim();
+    if (after) return after;
+  }
+  const u = String(sourceUrl || "").trim();
+  if (!u) return "";
+  const patterns = [
+    /\/(?:discovery\/item|explore)\/([0-9a-fA-F]{16,32})/,
+    /\/video\/(BV[0-9A-Za-z]+|\d{10,24})/,
+    /\/note\/(\d{10,24})/,
+    /\/recipe\/(\d+)/,
+  ];
+  for (const re of patterns) {
+    const m = u.match(re);
+    if (m && m[1]) return m[1];
+  }
+  return "";
+}
+
+function normalizeAuditStatus(rawStatus) {
+  const s = String(rawStatus || "").trim();
+  if (s === "nonFood" || s === "non_recipe") return "non_recipe";
+  if (s === "committed") return "committed";
+  if (s === "deleted") return "deleted";
+  if (s === "reprocessed" || s === "reprocess") return "reprocessed";
+  if (s === "failed" || s === "error") return "failed";
+  return "uncommitted";
+}
+
+function normalizeInputType(rawInputType, rawKind) {
+  const t = String(rawInputType || "").toLowerCase().trim();
+  if (t === "camera" || t === "拍照") return "camera";
+  if (t === "image" || t === "images" || t === "photo" || t === "图片") return "image";
+  if (t === "link" || t === "链接") return "link";
+  if (t === "video" || t === "视频") return "video";
+  const k = String(rawKind || "").toLowerCase().trim();
+  if (k === "camera") return "camera";
+  if (k === "images" || k === "image" || k === "photo") return "image";
+  if (k === "video") return "video";
+  return "link";
+}
+
+function normalizeLinkSource(rawPlatform, urlKey = "", sourceUrl = "") {
+  const candidates = [rawPlatform, urlKey.includes(":") ? urlKey.split(":")[0] : ""].map((s) => String(s || "").toLowerCase().trim());
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c === "xhs" || c === "xiaohongshu") return "xhs";
+    if (c === "dy" || c === "douyin") return "dy";
+    if (c === "bili" || c === "bilibili") return "bili";
+    if (c === "xcf" || c === "xiachufang") return "xcf";
+    if (c === "web") return "web";
+    return c;
+  }
+  const u = String(sourceUrl || "").toLowerCase();
+  if (u.includes("xiaohongshu.com") || u.includes("xhslink.com")) return "xhs";
+  if (u.includes("douyin.com") || u.includes("iesdouyin.com")) return "dy";
+  if (u.includes("bilibili.com") || u.includes("b23.tv")) return "bili";
+  if (u.includes("xiachufang.com")) return "xcf";
+  return u ? "web" : "";
+}
+
+function extractContentId(urlKey = "", sourceUrl = "") {
+  const k = String(urlKey || "").trim();
+  if (k.includes(":")) {
+    const after = k.slice(k.indexOf(":") + 1).trim();
+    if (after) return after;
+  }
+  const u = String(sourceUrl || "").trim();
+  if (!u) return "";
+  const patterns = [
+    /\/(?:discovery\/item|explore)\/([0-9a-fA-F]{16,32})/,
+    /\/video\/(BV[0-9A-Za-z]+|\d{10,24})/,
+    /\/note\/(\d{10,24})/,
+    /\/recipe\/(\d+)/,
+  ];
+  for (const re of patterns) {
+    const m = u.match(re);
+    if (m && m[1]) return m[1];
+  }
+  return "";
+}
+
+function normalizeAuditStatus(rawStatus) {
+  const s = String(rawStatus || "").trim();
+  if (s === "nonFood" || s === "non_recipe") return "non_recipe";
+  if (s === "committed") return "committed";
+  if (s === "deleted") return "deleted";
+  if (s === "failed" || s === "error") return "failed";
+  return "uncommitted";
+}
+
+function normalizeInputType(rawInputType, rawKind) {
+  const t = String(rawInputType || "").toLowerCase().trim();
+  if (t === "camera" || t === "拍照") return "camera";
+  if (t === "image" || t === "images" || t === "photo" || t === "图片") return "image";
+  if (t === "link" || t === "链接") return "link";
+  if (t === "video" || t === "视频") return "video";
+  const k = String(rawKind || "").toLowerCase().trim();
+  if (k === "camera") return "camera";
+  if (k === "images" || k === "image" || k === "photo") return "image";
+  if (k === "video") return "video";
+  return "link";
+}
+
 // 8b. Client reports LLM input/output audit log & upserts URL cache + archive task
 app.post("/api/v1/recipes/cache", (req, res) => {
   const body = req.body || {};
+  const taskId = String(body.taskId || "").trim();
   const urlKey = String(body.urlKey || "").trim();
   const platform = String(body.platform || "").trim();
   const sourceUrl = String(body.sourceUrl || "").trim();
   const dishName = String(body.dishName || "").trim();
   const kind = String(body.kind || "link").trim();
+  const inputType = normalizeInputType(body.inputType, kind);
+  const linkSource = String(body.linkSource || "").trim() || normalizeLinkSource(platform, urlKey, sourceUrl);
+  const contentId = String(body.contentId || "").trim() || extractContentId(urlKey, sourceUrl);
+  const isMediaOnlyInput = inputType === "camera" || inputType === "image";
+  const rawInput = isMediaOnlyInput ? "" : String(body.input || sourceUrl || "").slice(0, 2000);
+
   const promptVersion = String(body.promptVersion || "").trim();
   const modelName = String(body.modelName || "").trim();
   const deviceId = String(body.deviceId || "").trim();
   const cacheHit = body.cacheHit ? 1 : 0;
-  const inputContextText = String(body.inputContextText || "").slice(0, 20000);
-  const inputOcrText = String(body.inputOcrText || "").slice(0, 30000);
+  const inputContextText = isMediaOnlyInput ? "" : String(body.inputContextText || "").slice(0, 20000);
+  const inputOcrText = isMediaOnlyInput ? "" : String(body.inputOcrText || "").slice(0, 30000);
   const outputJson = typeof body.outputJson === "string" ? body.outputJson : JSON.stringify(body.outputJson || {});
-  const status = String(body.status || "completed").trim();
+  const rawStatus = String(body.status || "uncommitted").trim();
+  const status = normalizeAuditStatus(rawStatus);
   const errorMessage = String(body.errorMessage || "").slice(0, 1000);
   const durationMs = parseInt(body.durationMs || 0, 10) || 0;
   const mediaUrls = Array.isArray(body.mediaUrls) ? body.mediaUrls.slice(0, 15) : [];
@@ -2624,17 +2854,18 @@ app.post("/api/v1/recipes/cache", (req, res) => {
   const tx = db.transaction(() => {
     db.prepare(`
       INSERT INTO llm_parse_logs (
-        app_id, device_id, url_key, kind, prompt_version, model_name,
-        cache_hit, input_context_text, input_ocr_text, output_json,
+        app_id, device_id, task_id, url_key, kind, input_type, input, link_source, content_id,
+        prompt_version, model_name, cache_hit, input_context_text, input_ocr_text, output_json,
         status, error_message, duration_ms
-      ) VALUES ('cooky', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES ('cooky', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      deviceId, urlKey, kind, promptVersion, modelName,
-      cacheHit, inputContextText, inputOcrText, outputJson,
+      deviceId, taskId, urlKey, kind, inputType, rawInput, linkSource, contentId,
+      promptVersion, modelName, cacheHit, inputContextText, inputOcrText, outputJson,
       status, errorMessage, durationMs
     );
 
-    if (urlKey && status === "completed" && outputJson && outputJson.length > 20 && !cacheHit) {
+    const isCacheableRecipe = status === "uncommitted" || status === "committed";
+    if (urlKey && isCacheableRecipe && outputJson && outputJson.length > 20 && !cacheHit) {
       const existing = db.prepare("SELECT id, is_manual_edited FROM recipe_url_cache WHERE url_key = ?").get(urlKey);
       if (!existing) {
         db.prepare(`
@@ -2642,7 +2873,7 @@ app.post("/api/v1/recipes/cache", (req, res) => {
             url_key, platform, source_url, dish_name, prompt_version,
             recipe_json, context_text, hit_count, is_manual_edited
           ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
-        `).run(urlKey, platform, sourceUrl, dishName, promptVersion, outputJson, inputContextText);
+        `).run(urlKey, linkSource || platform, sourceUrl, dishName, promptVersion, outputJson, inputContextText);
       } else if (!existing.is_manual_edited) {
         db.prepare(`
           UPDATE recipe_url_cache
@@ -2675,6 +2906,70 @@ app.post("/api/v1/recipes/cache", (req, res) => {
   });
   tx();
   res.json({ ok: true });
+});
+
+// 8b-2. Client updates audit log status when pending item is committed (已入库), deleted (已删除), or reprocessed (重新识别)
+app.post("/api/v1/recipes/log-status", (req, res) => {
+  const body = req.body || {};
+  const taskId = String(body.taskId || "").trim();
+  const urlKey = String(body.urlKey || "").trim();
+  const deviceId = String(body.deviceId || "").trim();
+  const allowed = new Set(["non_recipe", "committed", "uncommitted", "deleted", "reprocessed"]);
+  const nextStatus = normalizeAuditStatus(body.status);
+  if (!allowed.has(nextStatus)) {
+    return res.status(400).json({ error: "invalid status" });
+  }
+  let changed = 0;
+  if (taskId) {
+    // 仅更新该 task_id 最新一条日志，避免覆盖先前已被标为「重新识别」的历史记录
+    const latestByTask = db
+      .prepare("SELECT id FROM llm_parse_logs WHERE task_id = ? ORDER BY id DESC LIMIT 1")
+      .get(taskId);
+    if (latestByTask) {
+      changed = db.prepare("UPDATE llm_parse_logs SET status = ? WHERE id = ?").run(nextStatus, latestByTask.id).changes;
+    }
+  }
+  if (changed === 0 && urlKey && deviceId) {
+    const latest = db
+      .prepare("SELECT id FROM llm_parse_logs WHERE url_key = ? AND device_id = ? ORDER BY id DESC LIMIT 1")
+      .get(urlKey, deviceId);
+    if (latest) {
+      changed = db.prepare("UPDATE llm_parse_logs SET status = ? WHERE id = ?").run(nextStatus, latest.id).changes;
+    }
+  }
+  res.json({ ok: true, updated: changed });
+});
+
+// 8b-2. Client updates audit log status when pending item is committed (已入库), deleted (已删除), or reprocessed (重新识别)
+app.post("/api/v1/recipes/log-status", (req, res) => {
+  const body = req.body || {};
+  const taskId = String(body.taskId || "").trim();
+  const urlKey = String(body.urlKey || "").trim();
+  const deviceId = String(body.deviceId || "").trim();
+  const allowed = new Set(["non_recipe", "committed", "uncommitted", "deleted", "reprocessed"]);
+  const nextStatus = normalizeAuditStatus(body.status);
+  if (!allowed.has(nextStatus)) {
+    return res.status(400).json({ error: "invalid status" });
+  }
+  let changed = 0;
+  if (taskId) {
+    // 仅更新该 task_id 最新一条日志，避免覆盖先前已被标为「重新识别」的历史记录
+    const latestByTask = db
+      .prepare("SELECT id FROM llm_parse_logs WHERE task_id = ? ORDER BY id DESC LIMIT 1")
+      .get(taskId);
+    if (latestByTask) {
+      changed = db.prepare("UPDATE llm_parse_logs SET status = ? WHERE id = ?").run(nextStatus, latestByTask.id).changes;
+    }
+  }
+  if (changed === 0 && urlKey && deviceId) {
+    const latest = db
+      .prepare("SELECT id FROM llm_parse_logs WHERE url_key = ? AND device_id = ? ORDER BY id DESC LIMIT 1")
+      .get(urlKey, deviceId);
+    if (latest) {
+      changed = db.prepare("UPDATE llm_parse_logs SET status = ? WHERE id = ?").run(nextStatus, latest.id).changes;
+    }
+  }
+  res.json({ ok: true, updated: changed });
 });
 
 // 8c. Client silent upload of compressed cover + step images (~200KB) for NAS archival
@@ -2763,17 +3058,33 @@ app.post("/admin/api/sync/archive-ack", requireSyncAuth, (req, res) => {
 app.get("/admin/api/recipes/cache", requireAdmin, (req, res) => {
   const q = String(req.query.q || "").trim();
   const platform = String(req.query.platform || "all").trim();
+  const manual = String(req.query.manual || "all").trim();
+  const days = parseInt(req.query.days || "0", 10) || 0;
   let sql = "SELECT * FROM recipe_url_cache WHERE 1=1";
   const params = [];
   if (platform && platform !== "all") {
-    sql += " AND platform = ?";
-    params.push(platform);
+    if (platform === "dy") {
+      sql += " AND platform IN ('dy', 'douyin')";
+    } else if (platform === "bili") {
+      sql += " AND platform IN ('bili', 'bilibili')";
+    } else {
+      sql += " AND platform = ?";
+      params.push(platform);
+    }
+  }
+  if (manual === "1" || manual === "0") {
+    sql += " AND is_manual_edited = ?";
+    params.push(parseInt(manual, 10));
+  }
+  if (days > 0) {
+    sql += " AND created_at >= datetime('now', ?)";
+    params.push(`-${days} days`);
   }
   if (q) {
-    sql += " AND (dish_name LIKE ? OR url_key LIKE ? OR context_text LIKE ?)";
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    sql += " AND (dish_name LIKE ? OR url_key LIKE ? OR source_url LIKE ? OR context_text LIKE ?)";
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
   }
-  sql += " ORDER BY hit_count DESC, updated_at DESC LIMIT 100";
+  sql += " ORDER BY created_at DESC, hit_count DESC LIMIT 200";
   const items = db.prepare(sql).all(...params);
 
   const stats = db.prepare(`
@@ -2831,13 +3142,39 @@ app.delete("/admin/api/recipes/cache/:id", requireAdmin, requireRole("super_admi
 });
 
 app.get("/admin/api/recipes/logs", requireAdmin, (req, res) => {
-  const limit = Math.min(100, Math.max(10, parseInt(req.query.limit || "50", 10) || 50));
+  const limit = Math.min(200, Math.max(10, parseInt(req.query.limit || "100", 10) || 100));
   const q = String(req.query.q || "").trim();
+  const inputType = String(req.query.inputType || "all").trim();
+  const linkSource = String(req.query.linkSource || "all").trim();
+  const status = String(req.query.status || "all").trim();
+  const cacheHit = String(req.query.cacheHit || "all").trim();
+  const days = parseInt(req.query.days || "0", 10) || 0;
+
   let sql = "SELECT * FROM llm_parse_logs WHERE 1=1";
   const params = [];
+  if (inputType && inputType !== "all") {
+    sql += " AND input_type = ?";
+    params.push(inputType);
+  }
+  if (linkSource && linkSource !== "all") {
+    sql += " AND link_source = ?";
+    params.push(linkSource);
+  }
+  if (status && status !== "all") {
+    sql += " AND status = ?";
+    params.push(status);
+  }
+  if (cacheHit === "1" || cacheHit === "0") {
+    sql += " AND cache_hit = ?";
+    params.push(parseInt(cacheHit, 10));
+  }
+  if (days > 0) {
+    sql += " AND created_at >= datetime('now', ?)";
+    params.push(`-${days} days`);
+  }
   if (q) {
-    sql += " AND (url_key LIKE ? OR input_context_text LIKE ? OR output_json LIKE ?)";
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    sql += " AND (content_id LIKE ? OR input LIKE ? OR url_key LIKE ? OR output_json LIKE ? OR device_id LIKE ?)";
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
   }
   sql += " ORDER BY id DESC LIMIT ?";
   params.push(limit);
@@ -3245,11 +3582,39 @@ app.get("/admin/api/monitor/overview", requireAdmin, (req, res) => {
       };
     });
 
+  const cacheRow = db.prepare(`
+    SELECT COUNT(*) AS totalCached,
+           COALESCE(SUM(hit_count), 0) AS totalHits
+    FROM recipe_url_cache
+  `).get() || { totalCached: 0, totalHits: 0 };
+  const cacheTotalLookups = (cacheRow.totalCached || 0) + (cacheRow.totalHits || 0);
+  const cacheHitRate = cacheTotalLookups > 0
+    ? Math.round(((cacheRow.totalHits || 0) / cacheTotalLookups) * 1000) / 10
+    : 0;
+  const windowLogCache = db.prepare(`
+    SELECT COUNT(*) AS total,
+           SUM(CASE WHEN cache_hit = 1 THEN 1 ELSE 0 END) AS hits
+    FROM llm_parse_logs
+    WHERE created_at >= datetime('now', ?)${appWhere}
+  `).get(sinceExpr, ...appParams) || { total: 0, hits: 0 };
+  const windowCacheHitRate = windowLogCache.total > 0
+    ? Math.round(((windowLogCache.hits || 0) / windowLogCache.total) * 1000) / 10
+    : cacheHitRate;
+
   res.json({
     hours,
     healthStatus: firingCount > 0 ? (alerts.some((a) => a.status === "firing" && a.level === "P0") ? "critical" : "warning") : "healthy",
     firingCount,
     crashFreeRate,
+    recipeCacheStats: {
+      totalCached: cacheRow.totalCached || 0,
+      totalHits: cacheRow.totalHits || 0,
+      totalLookups: cacheTotalLookups,
+      cacheHitRate,
+      windowTotal: windowLogCache.total || 0,
+      windowHits: windowLogCache.hits || 0,
+      windowCacheHitRate,
+    },
     host,
     hostHistory,
     alerts,
@@ -3479,6 +3844,101 @@ app.delete("/admin/api/feedbacks/:id", requireAdmin, requireRole("super_admin"),
   res.json({ ok: true });
 });
 
+// ============================================================
+// Push Notification Analytics (Permission / Open Rate / Conversion)
+// ============================================================
+app.get("/admin/api/analytics/push", requireAdmin, (req, res) => {
+  const appId = String(req.query.app_id || "cooky").trim() || "cooky";
+  const days = Math.min(90, Math.max(1, parseInt(req.query.days || "14", 10) || 14));
+  const since = `-${days} days`;
+
+  const permRow = db.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN granted = 1 THEN 1 ELSE 0 END) AS granted
+    FROM analytics_push_events
+    WHERE app_id = ? AND event_type = 'permission_result' AND created_at >= datetime('now', ?)
+  `).get(appId, since) || { total: 0, granted: 0 };
+
+  const funnelRow = db.prepare(`
+    SELECT
+      SUM(CASE WHEN event_type = 'scheduled' THEN 1 ELSE 0 END) AS scheduled,
+      SUM(CASE WHEN event_type = 'opened' THEN 1 ELSE 0 END) AS opened,
+      SUM(CASE WHEN event_type = 'converted' THEN 1 ELSE 0 END) AS converted,
+      AVG(CASE WHEN event_type = 'opened' AND delay_minutes >= 0 THEN delay_minutes END) AS avg_delay
+    FROM analytics_push_events
+    WHERE app_id = ? AND created_at >= datetime('now', ?)
+  `).get(appId, since) || { scheduled: 0, opened: 0, converted: 0, avg_delay: 0 };
+
+  const permTotal = permRow.total || 0;
+  const permGranted = permRow.granted || 0;
+  const scheduled = funnelRow.scheduled || 0;
+  const opened = funnelRow.opened || 0;
+  const converted = funnelRow.converted || 0;
+
+  const byTypeRows = db.prepare(`
+    SELECT
+      push_type,
+      SUM(CASE WHEN event_type = 'scheduled' THEN 1 ELSE 0 END) AS scheduled,
+      SUM(CASE WHEN event_type = 'opened' THEN 1 ELSE 0 END) AS opened,
+      SUM(CASE WHEN event_type = 'converted' THEN 1 ELSE 0 END) AS converted,
+      AVG(CASE WHEN event_type = 'opened' AND delay_minutes >= 0 THEN delay_minutes END) AS avg_delay
+    FROM analytics_push_events
+    WHERE app_id = ? AND push_type != '' AND created_at >= datetime('now', ?)
+    GROUP BY push_type
+    ORDER BY opened DESC, scheduled DESC
+  `).all(appId, since);
+
+  const byType = byTypeRows.map((r) => ({
+    push_type: r.push_type,
+    scheduled: r.scheduled || 0,
+    opened: r.opened || 0,
+    converted: r.converted || 0,
+    open_rate: r.scheduled > 0 ? Number(((r.opened / r.scheduled) * 100).toFixed(1)) : 0,
+    conversion_rate: r.opened > 0 ? Number(((r.converted / r.opened) * 100).toFixed(1)) : 0,
+    avg_delay_minutes: r.avg_delay ? Number(r.avg_delay.toFixed(1)) : 0,
+  }));
+
+  const daily = db.prepare(`
+    SELECT
+      date(created_at, '+8 hours') AS day,
+      SUM(CASE WHEN event_type = 'scheduled' THEN 1 ELSE 0 END) AS scheduled,
+      SUM(CASE WHEN event_type = 'opened' THEN 1 ELSE 0 END) AS opened,
+      SUM(CASE WHEN event_type = 'converted' THEN 1 ELSE 0 END) AS converted
+    FROM analytics_push_events
+    WHERE app_id = ? AND created_at >= datetime('now', ?)
+    GROUP BY day
+    ORDER BY day DESC
+    LIMIT 30
+  `).all(appId, since);
+
+  const recent = db.prepare(`
+    SELECT *, datetime(created_at, '+8 hours') AS created_at_bj
+    FROM analytics_push_events
+    WHERE app_id = ?
+    ORDER BY id DESC
+    LIMIT 50
+  `).all(appId);
+
+  res.json({
+    days,
+    kpi: {
+      permissionPrompts: permTotal,
+      permissionGranted: permGranted,
+      permissionRate: permTotal > 0 ? Number(((permGranted / permTotal) * 100).toFixed(1)) : 0,
+      totalScheduled: scheduled,
+      totalOpened: opened,
+      openRate: scheduled > 0 ? Number(((opened / scheduled) * 100).toFixed(1)) : 0,
+      totalConverted: converted,
+      conversionRate: opened > 0 ? Number(((converted / opened) * 100).toFixed(1)) : 0,
+      avgDelayMinutes: funnelRow.avg_delay ? Number(funnelRow.avg_delay.toFixed(1)) : 0,
+    },
+    byType,
+    daily,
+    recent,
+  });
+});
+
 function startMonitorJob() {
   setTimeout(() => evaluateHealthAndSampleHost(), 5000);
   setInterval(() => evaluateHealthAndSampleHost(), 5 * 60 * 1000);
@@ -3506,11 +3966,639 @@ function startRetentionJob() {
   setInterval(prune, 6 * 60 * 60 * 1000);
 }
 
+// ============================================================
+// Secure Server-Side LLM Proxy (API Key NEVER leaves ECS)
+// ============================================================
+const llmRateBuckets = new Map(); // key -> { shortTs: number[], dayTs: number[] }
+
+function checkLlmRateLimit(key) {
+  const now = Date.now();
+  const shortWin = 5 * 60 * 1000;
+  const dayWin = 24 * 60 * 60 * 1000;
+  let bucket = llmRateBuckets.get(key);
+  if (!bucket) {
+    bucket = { shortTs: [], dayTs: [] };
+    llmRateBuckets.set(key, bucket);
+  }
+  bucket.shortTs = bucket.shortTs.filter((t) => now - t < shortWin);
+  bucket.dayTs = bucket.dayTs.filter((t) => now - t < dayWin);
+  if (bucket.shortTs.length >= 60) {
+    return { allowed: false, reason: "请求过于频繁，请稍等片刻再试" };
+  }
+  if (bucket.dayTs.length >= 80) {
+    return { allowed: false, reason: "今日 AI 解析次数已达上限，请明天再试" };
+  }
+  bucket.shortTs.push(now);
+  bucket.dayTs.push(now);
+  if (llmRateBuckets.size > 5000) {
+    llmRateBuckets.clear();
+  }
+  return { allowed: true };
+}
+
+function getTodayIsoDate() {
+  const now = new Date(Date.now() + 8 * 3600 * 1000);
+  return now.toISOString().slice(0, 10);
+}
+
+function maskApiKey(rawKey) {
+  const s = String(rawKey || "").trim();
+  if (!s) return "";
+  if (s.length <= 8) return `${s.slice(0, 2)}****`;
+  return `${s.slice(0, 4)}****${s.slice(-4)}`;
+}
+
+function serializeLlmAccount(row) {
+  if (!row) return null;
+  const today = getTodayIsoDate();
+  const isToday = row.today_date === today;
+  const todayReqs = isToday ? (row.today_requests || 0) : 0;
+  const todayFree = isToday ? (row.today_free_requests || 0) : 0;
+  const todayPaid = isToday ? (row.today_paid_requests || 0) : 0;
+  return {
+    id: row.id,
+    name: row.name,
+    provider: row.provider,
+    endpoint: row.endpoint,
+    model_name: row.model_name,
+    api_key_masked: maskApiKey(row.api_key),
+    has_api_key: Boolean(String(row.api_key || "").trim()),
+    is_active: Boolean(row.is_active),
+    is_enabled: Boolean(row.is_enabled),
+    priority: row.priority,
+    daily_limit: row.daily_limit,
+    today_requests: todayReqs,
+    today_free_requests: todayFree,
+    today_paid_requests: todayPaid,
+    total_requests: row.total_requests || 0,
+    total_free_requests: row.total_free_requests || 0,
+    total_paid_requests: row.total_paid_requests || 0,
+    total_errors: row.total_errors || 0,
+    last_status: row.last_status || "",
+    last_error: row.last_error || "",
+    last_used_at: row.last_used_at || null,
+    notes: row.notes || "",
+    created_by: row.created_by || "system",
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function recordLlmAccountUsage(accountId, { ok, errorMsg = "", billingType = "free" }) {
+  if (!accountId) return;
+  try {
+    const today = getTodayIsoDate();
+    const row = db
+      .prepare("SELECT today_date, today_requests, today_free_requests, today_paid_requests FROM llm_accounts WHERE id = ?")
+      .get(accountId);
+    if (!row) return;
+    const isToday = row.today_date === today;
+    const isPaid = String(billingType || "").toLowerCase() === "paid";
+    const nextTodayReqs = isToday ? (row.today_requests || 0) + 1 : 1;
+    const nextTodayFree = (isToday ? (row.today_free_requests || 0) : 0) + (isPaid ? 0 : 1);
+    const nextTodayPaid = (isToday ? (row.today_paid_requests || 0) : 0) + (isPaid ? 1 : 0);
+    db.prepare(`
+      UPDATE llm_accounts
+      SET today_date = ?,
+          today_requests = ?,
+          today_free_requests = ?,
+          today_paid_requests = ?,
+          total_requests = total_requests + 1,
+          total_free_requests = total_free_requests + ?,
+          total_paid_requests = total_paid_requests + ?,
+          total_errors = total_errors + ?,
+          last_status = ?,
+          last_error = ?,
+          last_used_at = datetime('now'),
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      today,
+      nextTodayReqs,
+      nextTodayFree,
+      nextTodayPaid,
+      isPaid ? 0 : 1,
+      isPaid ? 1 : 0,
+      ok ? 0 : 1,
+      ok ? "ok" : "error",
+      ok ? "" : String(errorMsg || "").slice(0, 300),
+      accountId
+    );
+  } catch (e) {
+    console.warn("[llm_accounts] usage update failed:", e.message);
+  }
+}
+
+function getOrderedLlmCandidates(activeCfg) {
+  const today = getTodayIsoDate();
+  const rows = db
+    .prepare(`
+      SELECT * FROM llm_accounts
+      WHERE is_enabled = 1 AND TRIM(api_key) != ''
+      ORDER BY is_active DESC, priority ASC, id ASC
+    `)
+    .all();
+
+  if (rows.length > 0) {
+    const withinQuota = rows.filter((r) => {
+      if (!r.daily_limit || r.daily_limit <= 0) return true;
+      const usedToday = r.today_date === today ? (r.today_requests || 0) : 0;
+      return usedToday < r.daily_limit;
+    });
+    return { candidates: withinQuota, quotaExhausted: withinQuota.length === 0 };
+  }
+
+  // Fallback to env/app_configs when llm_accounts has no enabled entries
+  const fallbackKey = String(process.env.ARK_API_KEY || activeCfg?.llm_api_key || "").trim();
+  if (!fallbackKey) {
+    return { candidates: [], quotaExhausted: false };
+  }
+  return {
+    candidates: [
+      {
+        id: null,
+        name: "ENV_FALLBACK",
+        provider: "volcengine",
+        endpoint: String(
+          process.env.ARK_API_ENDPOINT ||
+            activeCfg?.llm_endpoint ||
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        ).trim(),
+        model_name: String(activeCfg?.llm_model_name || "doubao-seed-2-0-lite-260215").trim(),
+        api_key: fallbackKey,
+      },
+    ],
+    quotaExhausted: false,
+  };
+}
+
+// ============================================================
+// Volcano Engine TOS Presigned Direct-Upload URLs (Client PUT -> TOS, Zero ECS Bandwidth)
+// ============================================================
+app.post("/api/v1/tos/upload-urls", (req, res) => {
+  const deviceId = String(req.headers["x-device-id"] || req.body?.device_id || "").trim();
+  const cfg = getTosConfig();
+  if (!cfg.enabled) {
+    return res.status(503).json({ error: "TOS direct upload not configured" });
+  }
+  const count = Math.max(1, Math.min(20, parseInt(req.body?.count, 10) || 1));
+  const ext = String(req.body?.ext || "jpg");
+  const result = createBatchUploadUrls({ count, deviceId, ext, expiresSeconds: 600 });
+  return res.json({
+    ok: true,
+    bucket: result.bucket,
+    region: result.region,
+    items: result.items,
+  });
+});
+
+app.post("/api/v1/llm/chat", async (req, res) => {
+  const startedAt = Date.now();
+  const deviceId = String(req.headers["x-device-id"] || req.body?.device_id || "").trim();
+  const rawBilling = String(req.headers["x-cooky-billing-type"] || req.body?.billing_type || "free").trim().toLowerCase();
+  const billingType = rawBilling === "paid" ? "paid" : "free";
+  const vipTier = String(req.headers["x-cooky-vip-tier"] || req.body?.vip_tier || "free").trim();
+  const quotaSource = String(req.headers["x-cooky-quota-source"] || req.body?.quota_source || "monthly").trim();
+  const rateKey = deviceId || getClientIp(req) || "anon";
+  const rate = checkLlmRateLimit(rateKey);
+  if (!rate.allowed) {
+    return res.status(429).json({ error: rate.reason });
+  }
+
+  const rawMessages = req.body?.messages;
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+    return res.status(400).json({ error: "messages 不能为空" });
+  }
+  const { messages, expandedCount: tosExpandedCount } = expandTosImageUrlsInMessages(rawMessages, 600);
+
+  const activeCfg = db.prepare("SELECT * FROM app_configs WHERE is_active = 1 ORDER BY id DESC LIMIT 1").get();
+  const { candidates, quotaExhausted } = getOrderedLlmCandidates(activeCfg);
+  if (quotaExhausted) {
+    return res.status(429).json({ error: "所有已启用的大模型账号今日配额已用尽，请在中台调整限额或切换账号" });
+  }
+  if (candidates.length === 0) {
+    return res.status(503).json({ error: "服务端未配置可用的大模型账号（请在中台「大模型账号管理」添加）" });
+  }
+
+  const retryableStatuses = new Set([401, 402, 403, 429, 500, 502, 503, 504]);
+  let lastStatus = 502;
+  let lastContentType = "application/json; charset=utf-8";
+  let lastRawText = JSON.stringify({ error: "大模型代理请求失败" });
+
+  for (let i = 0; i < candidates.length; i++) {
+    const acc = candidates[i];
+    const upstreamUrl = String(acc.endpoint || "").trim();
+    // 优先使用中台账号绑定的 model_name，保证后台热切换模型/厂商即刻生效
+    const upstreamModel = String(acc.model_name || req.body?.model || activeCfg?.llm_model_name || "").trim();
+    const forwardBody = {
+      model: upstreamModel,
+      messages,
+      temperature: typeof req.body?.temperature === "number" ? req.body.temperature : 0.2,
+    };
+    if (req.body?.thinking !== undefined && acc.provider === "volcengine") {
+      forwardBody.thinking = req.body.thinking;
+    }
+    if (req.body?.response_format !== undefined) {
+      forwardBody.response_format = req.body.response_format;
+    }
+
+    try {
+      const upstreamResp = await fetch(upstreamUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${String(acc.api_key).trim()}`,
+        },
+        body: JSON.stringify(forwardBody),
+      });
+      const rawText = await upstreamResp.text();
+      const durMs = Date.now() - startedAt;
+
+      recordLlmAccountUsage(acc.id, {
+        ok: upstreamResp.ok,
+        errorMsg: upstreamResp.ok ? "" : `HTTP ${upstreamResp.status}: ${rawText.slice(0, 220)}`,
+        billingType,
+      });
+
+      try {
+        db.prepare(`
+          INSERT INTO monitor_perf_samples (app_id, source, target, status_code, success, duration_ms, meta_json)
+          VALUES ('cooky', 'server', 'llm_proxy', ?, ?, ?, ?)
+        `).run(
+          upstreamResp.status,
+          upstreamResp.ok ? 1 : 0,
+          durMs,
+          JSON.stringify({
+            account_id: acc.id,
+            account_name: acc.name,
+            model: upstreamModel,
+            device_id: deviceId.slice(0, 12),
+            billing_type: billingType,
+            vip_tier: vipTier,
+            quota_source: quotaSource,
+            tos_images: tosExpandedCount,
+            attempt: i + 1,
+          })
+        );
+      } catch (_) {}
+
+      if (upstreamResp.ok || !retryableStatuses.has(upstreamResp.status) || i === candidates.length - 1) {
+        res.status(upstreamResp.status);
+        res.setHeader("Content-Type", upstreamResp.headers.get("content-type") || "application/json; charset=utf-8");
+        return res.send(rawText);
+      }
+
+      lastStatus = upstreamResp.status;
+      lastContentType = upstreamResp.headers.get("content-type") || "application/json; charset=utf-8";
+      lastRawText = rawText;
+      console.warn(`[llm_proxy] account #${acc.id}(${acc.name}) returned ${upstreamResp.status}, failing over to next backup...`);
+    } catch (err) {
+      const durMs = Date.now() - startedAt;
+      recordLlmAccountUsage(acc.id, { ok: false, errorMsg: String(err.message || err), billingType });
+      try {
+        db.prepare(`
+          INSERT INTO monitor_perf_samples (app_id, source, target, status_code, success, duration_ms, meta_json)
+          VALUES ('cooky', 'server', 'llm_proxy', 502, 0, ?, ?)
+        `).run(
+          durMs,
+          JSON.stringify({
+            account_id: acc.id,
+            account_name: acc.name,
+            billing_type: billingType,
+            vip_tier: vipTier,
+            quota_source: quotaSource,
+            error: String(err.message || err).slice(0, 200),
+            attempt: i + 1,
+          })
+        );
+      } catch (_) {}
+      console.error(`[llm_proxy] account #${acc.id}(${acc.name}) upstream error:`, err);
+      lastStatus = 502;
+      lastRawText = JSON.stringify({ error: `大模型代理请求失败：${err.message}` });
+    }
+  }
+
+  res.status(lastStatus);
+  res.setHeader("Content-Type", lastContentType);
+  return res.send(lastRawText);
+});
+
+// ============================================================
+// Admin LLM Account Management (super_admin only)
+// ============================================================
+app.get("/admin/api/llm-accounts", requireAdmin, requireRole("super_admin"), (_req, res) => {
+  const rows = db
+    .prepare("SELECT * FROM llm_accounts ORDER BY is_active DESC, is_enabled DESC, priority ASC, id ASC")
+    .all();
+  const accounts = rows.map(serializeLlmAccount);
+  const active = accounts.find((a) => a.is_active && a.is_enabled) || null;
+  const enabledBackups = accounts.filter((a) => !a.is_active && a.is_enabled).length;
+  const todayTotal = accounts.reduce((sum, a) => sum + (a.today_requests || 0), 0);
+  const todayFreeTotal = accounts.reduce((sum, a) => sum + (a.today_free_requests || 0), 0);
+  const todayPaidTotal = accounts.reduce((sum, a) => sum + (a.today_paid_requests || 0), 0);
+  const totalRequests = accounts.reduce((sum, a) => sum + (a.total_requests || 0), 0);
+  const totalFreeRequests = accounts.reduce((sum, a) => sum + (a.total_free_requests || 0), 0);
+  const totalPaidRequests = accounts.reduce((sum, a) => sum + (a.total_paid_requests || 0), 0);
+  const totalErrors = accounts.reduce((sum, a) => sum + (a.total_errors || 0), 0);
+
+  res.json({
+    accounts,
+    summary: {
+      active_account_name: active ? active.name : "未设置（回退环境变量）",
+      active_model_name: active ? active.model_name : "-",
+      enabled_backups: enabledBackups,
+      total_accounts: accounts.length,
+      today_requests: todayTotal,
+      today_free_requests: todayFreeTotal,
+      today_paid_requests: todayPaidTotal,
+      total_requests: totalRequests,
+      total_free_requests: totalFreeRequests,
+      total_paid_requests: totalPaidRequests,
+      total_errors: totalErrors,
+      env_fallback_present: Boolean(String(process.env.ARK_API_KEY || "").trim()),
+    },
+  });
+});
+
+app.post("/admin/api/llm-accounts", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
+  const {
+    name,
+    provider = "volcengine",
+    endpoint,
+    model_name,
+    api_key,
+    priority = 100,
+    daily_limit = 0,
+    is_enabled = true,
+    set_active = false,
+    notes = "",
+  } = req.body || {};
+
+  const cleanName = String(name || "").trim();
+  const cleanEndpoint = String(endpoint || "").trim();
+  const cleanModel = String(model_name || "").trim();
+  const cleanKey = String(api_key || "").trim();
+
+  if (!cleanName || !cleanEndpoint || !cleanModel || !cleanKey) {
+    return res.status(400).json({ error: "账号名称、Endpoint、模型名称、API Key 均为必填项" });
+  }
+  if (!/^https?:\/\//i.test(cleanEndpoint)) {
+    return res.status(400).json({ error: "Endpoint 必须以 http:// 或 https:// 开头" });
+  }
+
+  const tx = db.transaction(() => {
+    const shouldActivate = Boolean(set_active) && Boolean(is_enabled);
+    if (shouldActivate) {
+      db.prepare("UPDATE llm_accounts SET is_active = 0").run();
+    }
+    const info = db
+      .prepare(`
+        INSERT INTO llm_accounts (
+          name, provider, endpoint, model_name, api_key,
+          is_active, is_enabled, priority, daily_limit, notes, created_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        cleanName,
+        String(provider || "volcengine").trim(),
+        cleanEndpoint,
+        cleanModel,
+        cleanKey,
+        shouldActivate ? 1 : 0,
+        is_enabled ? 1 : 0,
+        parseInt(priority, 10) || 100,
+        Math.max(0, parseInt(daily_limit, 10) || 0),
+        String(notes || "").trim(),
+        req.adminUser?.username || "admin"
+      );
+    return info.lastInsertRowid;
+  });
+
+  const newId = tx();
+  const created = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(newId);
+  recordAuditLog(req, {
+    action: "llm_account.create",
+    targetType: "llm_account",
+    targetName: cleanName,
+    summary: `新增大模型账号「${cleanName}」(${provider} / ${cleanModel})${set_active ? " 并设为主用" : ""}`,
+  });
+  res.json({ ok: true, account: serializeLlmAccount(created) });
+});
+
+app.put("/admin/api/llm-accounts/:id", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const existing = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  if (!existing) return res.status(404).json({ error: "大模型账号不存在" });
+
+  const {
+    name,
+    provider,
+    endpoint,
+    model_name,
+    api_key,
+    priority,
+    daily_limit,
+    is_enabled,
+    notes,
+  } = req.body || {};
+
+  const cleanName = name !== undefined ? String(name).trim() : existing.name;
+  const cleanProvider = provider !== undefined ? String(provider).trim() : existing.provider;
+  const cleanEndpoint = endpoint !== undefined ? String(endpoint).trim() : existing.endpoint;
+  const cleanModel = model_name !== undefined ? String(model_name).trim() : existing.model_name;
+  const nextKey = api_key && String(api_key).trim() ? String(api_key).trim() : existing.api_key;
+  const nextPriority = priority !== undefined ? (parseInt(priority, 10) || 100) : existing.priority;
+  const nextDailyLimit = daily_limit !== undefined ? Math.max(0, parseInt(daily_limit, 10) || 0) : existing.daily_limit;
+  const nextEnabled = is_enabled !== undefined ? (is_enabled ? 1 : 0) : existing.is_enabled;
+  const nextNotes = notes !== undefined ? String(notes).trim() : existing.notes;
+
+  if (!cleanName || !cleanEndpoint || !cleanModel) {
+    return res.status(400).json({ error: "账号名称、Endpoint、模型名称不能为空" });
+  }
+  if (existing.is_active && !nextEnabled) {
+    return res.status(400).json({ error: "当前线上主用账号不可直接停用，请先将其他账号设为主用" });
+  }
+
+  db.prepare(`
+    UPDATE llm_accounts
+    SET name = ?, provider = ?, endpoint = ?, model_name = ?, api_key = ?,
+        priority = ?, daily_limit = ?, is_enabled = ?, notes = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(
+    cleanName,
+    cleanProvider,
+    cleanEndpoint,
+    cleanModel,
+    nextKey,
+    nextPriority,
+    nextDailyLimit,
+    nextEnabled,
+    nextNotes,
+    id
+  );
+
+  const updated = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  const keyRotated = Boolean(api_key && String(api_key).trim());
+  recordAuditLog(req, {
+    action: "llm_account.update",
+    targetType: "llm_account",
+    targetName: cleanName,
+    summary: `更新大模型账号「${cleanName}」(${cleanModel})${keyRotated ? "，已轮换 API Key" : ""}`,
+  });
+  res.json({ ok: true, account: serializeLlmAccount(updated) });
+});
+
+app.post("/admin/api/llm-accounts/:id/activate", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const existing = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  if (!existing) return res.status(404).json({ error: "大模型账号不存在" });
+  if (!String(existing.api_key || "").trim()) {
+    return res.status(400).json({ error: "该账号未配置 API Key，无法设为主用" });
+  }
+
+  const tx = db.transaction(() => {
+    db.prepare("UPDATE llm_accounts SET is_active = 0").run();
+    db.prepare("UPDATE llm_accounts SET is_active = 1, is_enabled = 1, updated_at = datetime('now') WHERE id = ?").run(id);
+  });
+  tx();
+
+  const updated = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  recordAuditLog(req, {
+    action: "llm_account.activate",
+    targetType: "llm_account",
+    targetName: existing.name,
+    summary: `切换线上主用大模型账号为「${existing.name}」(${existing.model_name})`,
+  });
+  res.json({ ok: true, account: serializeLlmAccount(updated) });
+});
+
+app.post("/admin/api/llm-accounts/:id/test", requireAdmin, requireRole("super_admin"), async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const acc = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  if (!acc) return res.status(404).json({ error: "大模型账号不存在" });
+  if (!String(acc.api_key || "").trim()) {
+    return res.status(400).json({ error: "该账号未配置 API Key" });
+  }
+
+  const startedAt = Date.now();
+  try {
+    const testBody = {
+      model: acc.model_name,
+      messages: [{ role: "user", content: "请仅回复 OK" }],
+      max_tokens: 16,
+      temperature: 0,
+    };
+    if (acc.provider === "volcengine") {
+      testBody.thinking = { type: "disabled" };
+    }
+    const resp = await fetch(acc.endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${String(acc.api_key).trim()}`,
+      },
+      body: JSON.stringify(testBody),
+    });
+    const durMs = Date.now() - startedAt;
+    const text = await resp.text();
+    let replyPreview = "";
+    if (resp.ok) {
+      try {
+        const parsed = JSON.parse(text);
+        replyPreview = String(parsed?.choices?.[0]?.message?.content || "OK").trim().slice(0, 80);
+      } catch (_) {
+        replyPreview = text.slice(0, 80);
+      }
+      db.prepare(`
+        UPDATE llm_accounts
+        SET last_status = 'tested_ok', last_error = '', updated_at = datetime('now')
+        WHERE id = ?
+      `).run(id);
+      return res.json({
+        ok: true,
+        status: resp.status,
+        duration_ms: durMs,
+        reply: replyPreview,
+      });
+    } else {
+      const errSnippet = `HTTP ${resp.status}: ${text.slice(0, 260)}`;
+      db.prepare(`
+        UPDATE llm_accounts
+        SET last_status = 'tested_fail', last_error = ?, updated_at = datetime('now')
+        WHERE id = ?
+      `).run(errSnippet, id);
+      return res.json({
+        ok: false,
+        status: resp.status,
+        duration_ms: durMs,
+        error: errSnippet,
+      });
+    }
+  } catch (err) {
+    const durMs = Date.now() - startedAt;
+    const errSnippet = String(err.message || err).slice(0, 260);
+    db.prepare(`
+      UPDATE llm_accounts
+      SET last_status = 'tested_fail', last_error = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `).run(errSnippet, id);
+    return res.json({
+      ok: false,
+      status: 0,
+      duration_ms: durMs,
+      error: errSnippet,
+    });
+  }
+});
+
+app.delete("/admin/api/llm-accounts/:id", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const existing = db.prepare("SELECT * FROM llm_accounts WHERE id = ?").get(id);
+  if (!existing) return res.status(404).json({ error: "大模型账号不存在" });
+  if (existing.is_active) {
+    return res.status(400).json({ error: "无法删除当前线上主用账号，请先切换其他账号为主用" });
+  }
+  db.prepare("DELETE FROM llm_accounts WHERE id = ?").run(id);
+  recordAuditLog(req, {
+    action: "llm_account.delete",
+    targetType: "llm_account",
+    targetName: existing.name,
+    summary: `删除大模型账号「${existing.name}」(${existing.model_name})`,
+  });
+  res.json({ ok: true });
+});
+
+// ============================================================
+// CloudKit Public DB Supplementary Ingredient Image Sync
+// ============================================================
+app.get("/admin/api/cloudkit/status", requireAdmin, (_req, res) => {
+  res.json(getCloudKitSyncStatus());
+});
+
+app.post("/admin/api/cloudkit/sync-ingredients", requireAdmin, requireRole("super_admin"), requireSuperAdminPassword, async (req, res) => {
+  const forceAll = Boolean(req.body?.forceAll);
+  const result = await syncIngredientsToCloudKit({ trigger: "manual", forceAll });
+  recordAuditLog(req, {
+    action: "cloudkit.sync_ingredients",
+    targetType: "cloudkit_public",
+    targetName: result.env || "development",
+    summary: result.ok
+      ? `手动同步补图至 CloudKit (${result.env})：上传 ${result.uploaded} 张，跳过 ${result.skipped} 张`
+      : `CloudKit 同步未完成：${result.error || `失败 ${result.failed} 张`}`,
+    after: result,
+  });
+  if (!result.configured && result.error) {
+    return res.status(400).json(result);
+  }
+  res.json(result);
+});
+
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`🍳 Cooky Admin & Config Server running at http://localhost:${PORT}`);
   console.log(`   Storage driver: ${getStorageMode()} | DB: ${dbPath}`);
   startSyncWorker();
   startRetentionJob();
   startMonitorJob();
+  startCloudKitDailySyncJob();
 });
 

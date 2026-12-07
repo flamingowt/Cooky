@@ -89,34 +89,7 @@ public struct DishCardView: View {
             .frame(width: geo.size.width, height: geo.size.height)
             
             // Expanded Grid Metadata (smoothly fades in/out with expansion)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(dish.tag)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(Color.black.opacity(0.45))
-                                .overlay(
-                                    Capsule().stroke(Color.white.opacity(0.3), lineWidth: 0.5)
-                                )
-                        )
-                    
-                    Spacer()
-                    
-                    HStack(spacing: 2) {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(.yellow)
-                        Text(String(format: "%.1f", dish.rating))
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                }
-                .opacity(isCompact ? 0.0 : 1.0)
-                
+            VStack(alignment: .leading, spacing: 5) {
                 Text(dish.name)
                     .font(.system(size: isCompact ? 10 : 15, weight: .bold))
                     .foregroundColor(.white)
@@ -124,14 +97,31 @@ public struct DishCardView: View {
                     .frame(maxWidth: .infinity, alignment: isCompact ? .center : .leading)
                 
                 if !isCompact {
-                    Text(dish.subtitle)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(Color.white.opacity(0.82))
-                        .lineLimit(1)
-                        .transition(.opacity)
+                    HStack(spacing: 6) {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(dish.shortTime)
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        Text("·")
+                            .font(.system(size: 10, weight: .bold))
+                            .opacity(0.65)
+                        Text("\(dish.caloriesNumber)大卡")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text("·")
+                            .font(.system(size: 10, weight: .bold))
+                            .opacity(0.65)
+                        Text(dish.difficulty)
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundColor(Color.white.opacity(0.88))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .transition(.opacity)
                 }
             }
-            .padding(.horizontal, isCompact ? 6 : 10)
+            .padding(.horizontal, isCompact ? 6 : 11)
             .padding(.bottom, isCompact ? 6 : 12)
         }
         .frame(width: geo.size.width, height: geo.size.height)
@@ -142,6 +132,22 @@ public struct DishCardView: View {
                 .fill(Color(uiColor: .systemBackground))
                 .shadow(color: Color.black.opacity(0.15), radius: isCompact ? 8 : 10, x: 0, y: 6)
         )
+        .overlay(alignment: .topLeading) {
+            if dish.isPreset && !isCompact {
+                Text("预置")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white.opacity(0.95))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(0.45))
+                    )
+                    .padding(.top, 9)
+                    .padding(.leading, 9)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             DeleteBadgeButton {
                 onDelete()

@@ -28,10 +28,120 @@ struct SafariURLItem: Identifiable {
     let url: URL
 }
 
+/// 原生 UIKit 右滑返回识别器：
+/// 1. 仅在明确向右水平滑动时触发（不干扰上下滚动与 Toggle 开关）
+/// 2. cancelsTouchesInView = true：一旦识别为右滑立即取消底层按钮点击，彻底杜绝按在选项上右滑误触进入子页
+/// 3. 直接调用 onDismiss() 走系统默认向下退场动画，无侧滑白屏
+private struct RightSwipeDismissInstaller: UIViewRepresentable {
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDismiss: onDismiss)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onDismiss = onDismiss
+        DispatchQueue.main.async {
+            context.coordinator.attachIfNeeded(from: uiView)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onDismiss: () -> Void
+        private weak var attachedView: UIView?
+        private var panGesture: UIPanGestureRecognizer?
+        private var didTriggerForCurrentGesture = false
+
+        init(onDismiss: @escaping () -> Void) {
+            self.onDismiss = onDismiss
+        }
+
+        func attachIfNeeded(from anchorView: UIView) {
+            // 找到当前 sheet 的顶层宿主视图
+            var target: UIView? = anchorView.superview
+            while let parent = target?.superview, !(parent is UIWindow) {
+                target = parent
+            }
+            guard let hostView = target, hostView !== attachedView else { return }
+            if let old = panGesture, let oldView = attachedView {
+                oldView.removeGestureRecognizer(old)
+            }
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            pan.delegate = self
+            hostView.addGestureRecognizer(pan)
+            attachedView = hostView
+            panGesture = pan
+        }
+
+        @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                didTriggerForCurrentGesture = false
+            case .changed:
+                guard !didTriggerForCurrentGesture else { return }
+                let tx = gesture.translation(in: gesture.view).x
+                if tx > 68 {
+                    didTriggerForCurrentGesture = true
+                    onDismiss()
+                }
+            case .ended:
+                guard !didTriggerForCurrentGesture else { return }
+                let tx = gesture.translation(in: gesture.view).x
+                let vx = gesture.velocity(in: gesture.view).x
+                if tx > 48 || vx > 380 {
+                    didTriggerForCurrentGesture = true
+                    onDismiss()
+                }
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // 不拦截 Toggle / Slider 的水平拖动
+            var v = touch.view
+            while let current = v {
+                if current is UISwitch || current is UISlider {
+                    return false
+                }
+                v = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            // 仅在明显向右滑动时接管；点击或上下滚动完全放行
+            return v.x > 40 && abs(v.x) > abs(v.y) * 1.6
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            // 一旦判定为右滑，禁止与其它手势（含按钮点击/滚动）并发，确保彻底取消点击事件
+            return false
+        }
+    }
+}
+
 public struct ProfileView: View {
     public let onDismiss: () -> Void
     @ObservedObject private var dataManager = RecipeDataManager.shared
+    @ObservedObject private var cloudSync = CookyCloudSyncManager.shared
+    @ObservedObject private var notificationManager = CookyNotificationManager.shared
 
+    @State private var showAccountSheet: Bool = false
+    @State private var showSignInSheet: Bool = false
+    @State private var showSignOutConfirm: Bool = false
+    @State private var showNotificationSheet: Bool = false
     @State private var showTrashCan: Bool = false
     @State private var showFeedbackSheet: Bool = false
     @State private var selectedDetailTitle: String? = nil
@@ -92,8 +202,166 @@ public struct ProfileView: View {
 
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 18) {
+                        // 分组 0：账号与云同步
+                        settingsGroup(title: "账号与云同步") {
+                            Button(action: {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if cloudSync.isSignedIn {
+                                    showAccountSheet = true
+                                } else {
+                                    showSignInSheet = true
+                                }
+                            }) {
+                                HStack(spacing: 12) {
+                                    if cloudSync.isSignedIn {
+                                        Image(systemName: "apple.logo")
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .frame(width: 36, height: 36)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(Color(red: 0.09, green: 0.09, blue: 0.09))
+                                            )
+                                    } else {
+                                        Image(systemName: "person.fill")
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundColor(Color(red: 0.45, green: 0.42, blue: 0.38))
+                                            .frame(width: 36, height: 36)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(Color(red: 0.94, green: 0.92, blue: 0.89))
+                                            )
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cloudSync.isSignedIn ? "Apple ID" : "游客模式")
+                                            .font(.system(size: 15.5, weight: .semibold))
+                                            .foregroundColor(.primary)
+                                        Text(cloudSync.isSignedIn ? cloudSync.appleAccountSummary : "仅存本地 · 登录开启跨设备同步")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(Color(uiColor: .secondaryLabel))
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer(minLength: 8)
+
+                                    if cloudSync.isSignedIn {
+                                        Text("已登录")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(Color(red: 0.14, green: 0.56, blue: 0.30))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                Capsule().fill(Color(red: 0.14, green: 0.56, blue: 0.30).opacity(0.12))
+                                            )
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundColor(Color(uiColor: .tertiaryLabel))
+                                    } else {
+                                        Text("登录")
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 13)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                Capsule().fill(Color(red: 0.09, green: 0.09, blue: 0.09))
+                                            )
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            groupDivider
+
+                            HStack(spacing: 12) {
+                                Image(systemName: "icloud")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(cloudSync.isGuestMode ? Color(uiColor: .tertiaryLabel) : .primary.opacity(0.8))
+                                    .frame(width: 24, alignment: .center)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("iCloud 私人库自动同步")
+                                        .font(.system(size: 15, weight: .regular))
+                                        .foregroundColor(cloudSync.isGuestMode ? Color(uiColor: .secondaryLabel) : .primary)
+                                    Text(cloudSync.isGuestMode ? "登录 Apple ID 后自动开启" : cloudSync.syncStatus.shortLabel)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                                }
+
+                                Spacer()
+
+                                Toggle("", isOn: Binding(
+                                    get: { !cloudSync.isGuestMode && cloudSync.isSyncEnabled },
+                                    set: { newVal in
+                                        if cloudSync.isGuestMode {
+                                            showSignInSheet = true
+                                        } else {
+                                            cloudSync.isSyncEnabled = newVal
+                                        }
+                                    }
+                                ))
+                                .labelsHidden()
+                                .tint(.black)
+                                .disabled(cloudSync.isGuestMode)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 56)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if cloudSync.isGuestMode {
+                                    showSignInSheet = true
+                                }
+                            }
+
+                            if !cloudSync.isGuestMode && cloudSync.isSyncEnabled {
+                                groupDivider
+                                settingRow(
+                                    icon: "arrow.triangle.2.circlepath",
+                                    title: "立即同步到 iCloud",
+                                    isLoading: cloudSync.syncStatus == .syncing
+                                ) {
+                                    Task {
+                                        await cloudSync.syncNow(forcePush: false)
+                                        switch cloudSync.syncStatus {
+                                        case .synced:
+                                            updateAlert = UpdateCheckAlert(
+                                                title: "iCloud 同步完成",
+                                                message: "你的菜谱、分类与下厨日历已安全保存至个人 iCloud 私人库。",
+                                                storeURL: nil
+                                            )
+                                        case .unavailable(let reason):
+                                            updateAlert = UpdateCheckAlert(
+                                                title: "暂无法同步",
+                                                message: "\(reason)。请在 iPhone「设置 → Apple 账户 → iCloud」中确认已登录并开启 Cooky。",
+                                                storeURL: nil
+                                            )
+                                        case .failed(let msg):
+                                            updateAlert = UpdateCheckAlert(
+                                                title: "同步未完成",
+                                                message: msg,
+                                                storeURL: nil
+                                            )
+                                        default:
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // 分组 1：服务与支持
                         settingsGroup(title: "服务与支持") {
+                            settingRow(
+                                icon: "bell.badge",
+                                title: "下厨提醒设置",
+                                trailingText: notificationManager.isAuthorized ? "已开启" : "未开启"
+                            ) {
+                                showNotificationSheet = true
+                            }
+                            groupDivider
                             settingRow(icon: "bubble.left.and.text.bubble.right", title: "意见反馈") {
                                 AnalyticsManager.shared.track(eventName: "profile_action", properties: ["action": "open_feedback"])
                                 showFeedbackSheet = true
@@ -112,10 +380,8 @@ public struct ProfileView: View {
                             groupDivider
                             settingRow(icon: "arrow.clockwise.circle", title: "恢复购买") {
                                 AnalyticsManager.shared.track(eventName: "profile_action", properties: ["action": "restore_purchase"])
-                                if dataManager.isVIP {
-                                    dataManager.showToast("已恢复私厨 VIP 尊享身份")
-                                } else {
-                                    dataManager.showToast("暂未查询到历史订阅记录")
+                                Task {
+                                    await CookyStoreKitManager.shared.restorePurchases()
                                 }
                             }
                         }
@@ -162,6 +428,26 @@ public struct ProfileView: View {
                             }
                         }
 
+                        // 底部退出账号入口（仅已登录态显示）
+                        if cloudSync.isSignedIn {
+                            Button(action: {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showSignOutConfirm = true
+                            }) {
+                                Text("退出账号")
+                                    .font(.system(size: 15.5, weight: .medium))
+                                    .foregroundColor(Color(red: 0.80, green: 0.23, blue: 0.19))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 4)
+                        }
+
                         VStack(spacing: 4) {
                             Text("Cooky 船长私厨")
                                 .font(.system(size: 12.5, weight: .medium))
@@ -177,6 +463,47 @@ public struct ProfileView: View {
                     .padding(.top, 10)
                 }
             }
+        }
+        .background(
+            RightSwipeDismissInstaller(onDismiss: {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onDismiss()
+            })
+        )
+        .confirmationDialog("退出当前 Apple ID？", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+            Button("退出并切换至游客模式", role: .destructive) {
+                cloudSync.signOutToGuestMode()
+                dataManager.showToast("已退出账号，当前为游客模式")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("退出后将恢复出厂预设菜谱与空白日历，原账号数据已完整保存在本地缓存与 iCloud，重新登录 Apple ID 即可秒速恢复。")
+        }
+        .sheet(isPresented: $showAccountSheet) {
+            AccountManagementSheet(
+                cloudSync: cloudSync,
+                onSignedOutToGuest: { message in
+                    dataManager.showToast(message)
+                }
+            )
+        }
+        .fullScreenCover(isPresented: $showSignInSheet) {
+            AppleSignInView(
+                cloudSync: cloudSync,
+                onSignedIn: { message in
+                    showSignInSheet = false
+                    dataManager.showToast(message)
+                },
+                onContinueAsGuest: {
+                    if !cloudSync.isGuestMode {
+                        cloudSync.signOutToGuestMode()
+                    }
+                    showSignInSheet = false
+                }
+            )
+        }
+        .sheet(isPresented: $showNotificationSheet) {
+            NotificationSettingsSheet(notificationManager: notificationManager)
         }
         .sheet(isPresented: $showTrashCan) {
             TrashCanView(dataManager: dataManager) {
@@ -222,6 +549,7 @@ public struct ProfileView: View {
         }
         .onAppear {
             AnalyticsManager.shared.trackPageView("profile")
+            Task { await cloudSync.refreshAccountStatus() }
         }
         .onDisappear {
             AnalyticsManager.shared.trackPageLeave("profile")
@@ -338,6 +666,7 @@ public struct ProfileView: View {
         icon: String,
         title: String,
         detail: String? = nil,
+        trailingText: String? = nil,
         badgeCount: Int = 0,
         isLoading: Bool = false,
         action: @escaping () -> Void
@@ -367,6 +696,12 @@ public struct ProfileView: View {
                         .foregroundColor(Color(uiColor: .secondaryLabel))
                 } else {
                     HStack(spacing: 8) {
+                        if let trailingText = trailingText {
+                            Text(trailingText)
+                                .font(.system(size: 13))
+                                .foregroundColor(Color(uiColor: .secondaryLabel))
+                        }
+
                         if badgeCount > 0 {
                             Text("\(badgeCount)")
                                 .font(.system(size: 11, weight: .bold))
@@ -663,69 +998,97 @@ private struct UserFeedbackSheet: View {
             ("device_model", deviceModel)
         ]
 
-        let boundary = "Boundary-\(UUID().uuidString)"
-        var body = Data()
-        for (name, value) in fields {
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
-            body.append("\(value)\r\n".data(using: .utf8)!)
-        }
+        let imagesToUpload = Array(attachedImages.prefix(maxImageCount))
+        let categorySnapshot = selectedCategory
 
-        for (idx, image) in attachedImages.prefix(maxImageCount).enumerated() {
-            let resized = resizeForUpload(image, maxDimension: 1600)
-            guard let jpegData = resized.jpegData(compressionQuality: 0.78) else { continue }
-            body.append("--\(boundary)\r\n".data(using: .utf8)!)
-            body.append("Content-Disposition: form-data; name=\"images\"; filename=\"feedback_\(idx + 1).jpg\"\r\n".data(using: .utf8)!)
-            body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
-            body.append(jpegData)
-            body.append("\r\n".data(using: .utf8)!)
-        }
-        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let boundary = "Boundary-\(UUID().uuidString)"
+            var body = Data()
+            for (name, value) in fields {
+                body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                body.append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".data(using: .utf8)!)
+                body.append("\(value)\r\n".data(using: .utf8)!)
+            }
 
-        var req = URLRequest(url: CookyLegalURLs.feedbackEndpoint)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 25
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
+            for (idx, image) in imagesToUpload.enumerated() {
+                guard let jpegData = Self.compressForFeedbackUpload(image, maxPixelSide: 1280, maxBytes: 300 * 1024) else { continue }
+                body.append("--\(boundary)\r\n".data(using: .utf8)!)
+                body.append("Content-Disposition: form-data; name=\"images\"; filename=\"feedback_\(idx + 1).jpg\"\r\n".data(using: .utf8)!)
+                body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+                body.append(jpegData)
+                body.append("\r\n".data(using: .utf8)!)
+            }
+            body.append("--\(boundary)--\r\n".data(using: .utf8)!)
 
-        URLSession.shared.dataTask(with: req) { data, response, error in
-            DispatchQueue.main.async {
-                isSubmitting = false
-                if let error = error {
-                    errorMessage = "网络异常：\(error.localizedDescription)"
-                    return
-                }
-                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if (200...299).contains(statusCode) {
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    AnalyticsManager.shared.track(eventName: "feedback_submit", properties: [
-                        "category": selectedCategory,
-                        "image_count": attachedImages.count
-                    ])
-                    onSuccess("感谢您的反馈，我们已收到！")
-                } else {
-                    if let data = data,
-                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let msg = obj["error"] as? String {
-                        errorMessage = msg
+            var req = URLRequest(url: CookyLegalURLs.feedbackEndpoint)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 25
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+
+            URLSession.shared.dataTask(with: req) { data, response, error in
+                DispatchQueue.main.async {
+                    isSubmitting = false
+                    if let error = error {
+                        errorMessage = "网络异常：\(error.localizedDescription)"
+                        return
+                    }
+                    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if (200...299).contains(statusCode) {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        AnalyticsManager.shared.track(eventName: "feedback_submit", properties: [
+                            "category": categorySnapshot,
+                            "image_count": imagesToUpload.count
+                        ])
+                        onSuccess("感谢您的反馈，我们已收到！")
                     } else {
-                        errorMessage = "提交失败（HTTP \(statusCode)），请稍后重试"
+                        if let data = data,
+                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           let msg = obj["error"] as? String {
+                            errorMessage = msg
+                        } else {
+                            errorMessage = "提交失败（HTTP \(statusCode)），请稍后重试"
+                        }
                     }
                 }
-            }
-        }.resume()
+            }.resume()
+        }
     }
 
-    private func resizeForUpload(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
-        let size = image.size
-        let maxSide = max(size.width, size.height)
-        guard maxSide > maxDimension else { return image }
-        let scale = maxDimension / maxSide
-        let targetSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        return renderer.image { _ in
+    /// 手机端真像素等比缩放 + 自适应体积压缩（最大边 ≤ 1280px，单张目标 ≤ 300KB，避免传几 MB 原图）
+    private static func compressForFeedbackUpload(
+        _ image: UIImage,
+        maxPixelSide: CGFloat = 1280,
+        maxBytes: Int = 300 * 1024
+    ) -> Data? {
+        let pixelW = image.size.width * image.scale
+        let pixelH = image.size.height * image.scale
+        let maxSide = max(pixelW, pixelH)
+        let ratio = maxSide > maxPixelSide ? (maxPixelSide / maxSide) : 1.0
+        let targetSize = CGSize(
+            width: max(1, (pixelW * ratio).rounded()),
+            height: max(1, (pixelH * ratio).rounded())
+        )
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let resized = renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }
+
+        let qualities: [CGFloat] = [0.72, 0.58, 0.45, 0.32, 0.22]
+        var bestData: Data? = nil
+        for q in qualities {
+            if let data = resized.jpegData(compressionQuality: q) {
+                bestData = data
+                if data.count <= maxBytes {
+                    return data
+                }
+            }
+        }
+        return bestData
     }
 
     private func hardwareModelIdentifier() -> String {
@@ -786,6 +1149,591 @@ private struct SettingsDetailSheet: View {
             return "Cooky 基于 Apple 官方原生框架（SwiftUI、StoreKit、SafariServices、AVFoundation、Vision、PhotosUI）构建，感谢开源社区与标准技术生态的支持。"
         default:
             return ""
+        }
+    }
+}
+
+// MARK: - Apple ID 高级极简登录页（仅保留 Apple ID 登录 + 游客模式入口）
+
+struct AppleSignInView: View {
+    @ObservedObject var cloudSync: CookyCloudSyncManager
+    let onSignedIn: (String) -> Void
+    let onContinueAsGuest: () -> Void
+
+    @State private var isSigningIn: Bool = false
+    @State private var errorMessage: String? = nil
+    @State private var activeSafariURL: SafariURLItem? = nil
+
+    var body: some View {
+        ZStack {
+            // 暖白纸感极简底色 + 极克制的顶部香槟暖光晕
+            Color(red: 0.984, green: 0.976, blue: 0.964)
+                .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [
+                    Color(red: 0.96, green: 0.86, blue: 0.75).opacity(0.38),
+                    Color.clear
+                ],
+                center: UnitPoint(x: 0.5, y: 0.16),
+                startRadius: 10,
+                endRadius: 280
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                // 顶部极简关闭按钮
+                HStack {
+                    Spacer()
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onContinueAsGuest()
+                    }) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(Color(red: 0.36, green: 0.34, blue: 0.31))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(Color.black.opacity(0.055))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
+
+                Spacer(minLength: 20)
+
+                // 品牌视觉锚点
+                VStack(spacing: 16) {
+                    Image("cooky_brand_icon")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 82, height: 82)
+                        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 21, style: .continuous)
+                                .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
+                        )
+                        .shadow(color: Color(red: 0.35, green: 0.24, blue: 0.12).opacity(0.14), radius: 22, x: 0, y: 10)
+                        .shadow(color: Color.black.opacity(0.05), radius: 4, x: 0, y: 2)
+
+                    VStack(spacing: 7) {
+                        Text("Cooky")
+                            .font(.system(size: 32, weight: .bold, design: .rounded))
+                            .tracking(0.4)
+                            .foregroundColor(Color(red: 0.10, green: 0.09, blue: 0.08))
+
+                        Text("你的私人食谱库与下厨手账")
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundColor(Color(red: 0.45, green: 0.42, blue: 0.39))
+                    }
+                }
+
+                Spacer(minLength: 30)
+
+                // 三条极简价值卡片（两条 App 核心介绍 + 一条云端同步）
+                VStack(spacing: 0) {
+                    featureRow(
+                        icon: "sparkles",
+                        title: "AI一键菜谱图文化",
+                        subtitle: "视频、图文或链接自动整理成配料清单与清晰步骤"
+                    )
+                    Divider()
+                        .padding(.leading, 56)
+                        .opacity(0.5)
+                    featureRow(
+                        icon: "calendar",
+                        title: "菜谱收藏与下厨手账",
+                        subtitle: "分类珍藏拿手好菜，随手拍记录每一餐的烟火日常"
+                    )
+                    Divider()
+                        .padding(.leading, 56)
+                        .opacity(0.5)
+                    featureRow(
+                        icon: "icloud",
+                        title: "数据同步不丢失",
+                        subtitle: "iCloud 私人库自动加密备份，换机一键无缝恢复"
+                    )
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Color.white.opacity(0.92))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .stroke(Color.black.opacity(0.045), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(0.04), radius: 18, x: 0, y: 8)
+                )
+                .padding(.horizontal, 24)
+
+                Spacer(minLength: 32)
+
+                // 底部登录主按钮 + 游客模式入口 + 协议文案
+                VStack(spacing: 14) {
+                    if let errorMessage, !errorMessage.isEmpty {
+                        Text(errorMessage)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(Color(red: 0.78, green: 0.22, blue: 0.18))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                    }
+
+                    Button(action: handleAppleSignIn) {
+                        HStack(spacing: 9) {
+                            if isSigningIn {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.9)
+                            } else {
+                                Image(systemName: "apple.logo")
+                                    .font(.system(size: 18, weight: .semibold))
+                            }
+                            Text(isSigningIn ? "正在通过 Apple 登录..." : "通过 Apple 登录")
+                                .font(.system(size: 16.5, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color(red: 0.08, green: 0.08, blue: 0.08))
+                        )
+                        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
+                    }
+                    .buttonStyle(CookyTactileButtonStyle())
+                    .disabled(isSigningIn)
+
+                    Button(action: {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onContinueAsGuest()
+                    }) {
+                        Text("暂不登录，以游客身份继续")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(Color(red: 0.45, green: 0.42, blue: 0.39))
+                            .frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSigningIn)
+
+                    HStack(spacing: 3) {
+                        Text("登录即代表同意")
+                            .foregroundColor(Color(red: 0.58, green: 0.55, blue: 0.51))
+                        Button("隐私政策") {
+                            activeSafariURL = SafariURLItem(url: CookyLegalURLs.privacy)
+                        }
+                        .foregroundColor(Color(red: 0.28, green: 0.26, blue: 0.24))
+                        Text("与")
+                            .foregroundColor(Color(red: 0.58, green: 0.55, blue: 0.51))
+                        Button("用户协议") {
+                            activeSafariURL = SafariURLItem(url: CookyLegalURLs.terms)
+                        }
+                        .foregroundColor(Color(red: 0.28, green: 0.26, blue: 0.24))
+                    }
+                    .font(.system(size: 11.5))
+                    .padding(.top, 2)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 26)
+            }
+        }
+        .sheet(item: $activeSafariURL) { item in
+            InAppSafariView(url: item.url)
+                .ignoresSafeArea()
+        }
+    }
+
+    private func featureRow(icon: String, title: String, subtitle: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(Color(red: 0.16, green: 0.15, blue: 0.14))
+                .frame(width: 34, height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(red: 0.96, green: 0.945, blue: 0.925))
+                )
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(title)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(Color(red: 0.12, green: 0.11, blue: 0.10))
+                Text(subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Color(red: 0.48, green: 0.45, blue: 0.42))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+
+    private func handleAppleSignIn() {
+        guard !isSigningIn else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        errorMessage = nil
+        isSigningIn = true
+        Task {
+            let outcome = await cloudSync.signInWithApple()
+            isSigningIn = false
+            switch outcome {
+            case .success(let msg):
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                onSignedIn(msg)
+            case .cancelled:
+                break
+            case .failed(let msg):
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                errorMessage = msg
+            }
+        }
+    }
+}
+
+private struct CookyTactileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
+    }
+}
+
+// MARK: - 账号管理（Apple ID 登录 + 退出至游客模式 + 注销清除云端数据）
+
+private struct AccountManagementSheet: View {
+    @ObservedObject var cloudSync: CookyCloudSyncManager
+    let onSignedOutToGuest: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showSignOutConfirm: Bool = false
+    @State private var showDeleteAccountConfirm: Bool = false
+    @State private var infoAlertTitle: String = ""
+    @State private var infoAlertMessage: String = ""
+    @State private var showInfoAlert: Bool = false
+    @State private var isVerifyingApple: Bool = false
+    @State private var isDeletingAccount: Bool = false
+
+    var body: some View {
+        NavigationView {
+            List {
+                // 1. 当前 Apple ID 登录状态
+                Section(
+                    header: Text("当前登录账号"),
+                    footer: Text("Cooky 通过您的 Apple ID（iCloud 私人库）加密同步食谱、分类与下厨日历，无需额外注册，换机自动恢复。")
+                ) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "apple.logo")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(red: 0.09, green: 0.09, blue: 0.09)))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Apple ID")
+                                .font(.system(size: 15.5, weight: .semibold))
+                            Text(cloudSync.appleAccountSummary)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.secondary)
+                        }
+
+                        Spacer()
+
+                        if isVerifyingApple {
+                            ProgressView().scaleEffect(0.85)
+                        } else if cloudSync.isSignedIn {
+                            Text("已登录")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(red: 0.14, green: 0.56, blue: 0.30))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color(red: 0.14, green: 0.56, blue: 0.30).opacity(0.12)))
+                        } else {
+                            Button("去登录") {
+                                verifyApple()
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        verifyApple()
+                    }
+                }
+
+                // 2. 退出账号并切换至游客模式
+                if cloudSync.isSignedIn {
+                    Section(
+                        footer: Text("退出后将切换至游客模式（恢复出厂预设菜谱与空白日历），您的原账号数据完整保留在本地缓存与 iCloud，重新登录 Apple ID 即可秒速恢复。")
+                    ) {
+                        Button(action: {
+                            showSignOutConfirm = true
+                        }) {
+                            HStack(spacing: 8) {
+                                Spacer()
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                    .font(.system(size: 14, weight: .medium))
+                                Text("退出账号（切换至游客模式）")
+                                    .font(.system(size: 15, weight: .medium))
+                                Spacer()
+                            }
+                            .foregroundColor(.primary)
+                        }
+                    }
+                }
+
+                // 3. 账号注销与云端数据清理（App Store Guideline 5.1.1(v) 合规必备）
+                Section(
+                    footer: Text("清除操作将永久删除您保存在 iCloud 私人库中的全部 Cooky 备份快照与媒体资源，并退出至游客模式，不可恢复。")
+                ) {
+                    Button(role: .destructive) {
+                        showDeleteAccountConfirm = true
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isDeletingAccount {
+                                ProgressView().scaleEffect(0.85)
+                            } else {
+                                Text("注销账号并清除云端数据")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isDeletingAccount)
+                }
+            }
+            .navigationTitle("账号管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .confirmationDialog("退出当前 Apple ID？", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+                Button("退出并切换至游客模式", role: .destructive) {
+                    cloudSync.signOutToGuestMode()
+                    dismiss()
+                    onSignedOutToGuest("已退出账号，当前为游客模式")
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("退出后将恢复出厂预设菜谱与空白日历，但您的原账号数据已完整保存在本地缓存与 iCloud，重新登录 Apple ID 即可秒速恢复。")
+            }
+            .alert("确认注销并清除云端数据？", isPresented: $showDeleteAccountConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("确认清除", role: .destructive) {
+                    isDeletingAccount = true
+                    Task {
+                        await cloudSync.deleteCloudDataAndResetAccount()
+                        isDeletingAccount = false
+                        dismiss()
+                        onSignedOutToGuest("云端数据已清除，已切换至游客模式")
+                    }
+                }
+            } message: {
+                Text("此操作会永久删除您 iCloud 私人库中的 Cooky 备份记录，且不可恢复。")
+            }
+            .alert(infoAlertTitle, isPresented: $showInfoAlert) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(infoAlertMessage)
+            }
+        }
+    }
+
+    private func verifyApple() {
+        guard !isVerifyingApple else { return }
+        isVerifyingApple = true
+        Task {
+            let outcome = await cloudSync.signInWithApple()
+            isVerifyingApple = false
+            switch outcome {
+            case .success(let msg):
+                infoAlertTitle = "Apple ID 状态"
+                infoAlertMessage = msg
+                showInfoAlert = true
+            case .cancelled:
+                break
+            case .failed(let msg):
+                infoAlertTitle = "Apple ID 状态"
+                infoAlertMessage = msg
+                showInfoAlert = true
+            }
+        }
+    }
+}
+
+// MARK: - 下厨提醒设置（第一阶段本地智能推送控制面板）
+
+private struct NotificationSettingsSheet: View {
+    @ObservedObject var notificationManager: CookyNotificationManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var alertTitle: String = ""
+    @State private var alertMessage: String = ""
+    @State private var showAlert: Bool = false
+
+    private var weekdayTimeBinding: Binding<Date> {
+        Binding<Date>(
+            get: {
+                var comps = DateComponents()
+                comps.hour = notificationManager.weekdayDinnerHour
+                comps.minute = notificationManager.weekdayDinnerMinute
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                let h = min(21, max(9, comps.hour ?? 16))
+                notificationManager.weekdayDinnerHour = h
+                notificationManager.weekdayDinnerMinute = comps.minute ?? 45
+            }
+        )
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                // 1. 系统通知权限状态
+                Section(
+                    header: Text("系统通知权限"),
+                    footer: Text("所有灵感推送均基于您的本地菜谱库智能排程，每周最多 2~3 条，当天已打卡自动免打扰，深夜 22:00-08:30 绝不推送。")
+                ) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("通知权限")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text(notificationManager.isAuthorized ? "已开启 · 支持晚餐灵感与计时器后台提醒" : "未开启 · 开启后可接收下厨提醒与关火计时")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if notificationManager.isAuthorized {
+                            Text("已开启")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(red: 0.14, green: 0.56, blue: 0.30))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color(red: 0.14, green: 0.56, blue: 0.30).opacity(0.12)))
+                        } else {
+                            Button(notificationManager.authorizationStatus == .denied ? "去系统开启" : "立即开启") {
+                                if notificationManager.authorizationStatus == .denied {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                                        UIApplication.shared.open(url)
+                                    }
+                                } else {
+                                    Task {
+                                        let ok = await notificationManager.requestAuthorization(triggerSource: "settings")
+                                        alertTitle = ok ? "已开启下厨提醒" : "未获得通知权限"
+                                        alertMessage = ok ? "后续将根据你的菜谱库在合适时段轻提醒。" : "你也可以随时在 iPhone「设置 → Cooky → 通知」中开启。"
+                                        showAlert = true
+                                    }
+                                }
+                            }
+                            .font(.system(size: 13.5, weight: .semibold))
+                        }
+                    }
+                    .padding(.vertical, 3)
+                }
+
+                // 2. 分场景开关
+                Section(header: Text("提醒场景")) {
+                    Toggle(isOn: $notificationManager.weekdayDinnerEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("工作日晚餐灵感")
+                                .font(.system(size: 15))
+                            Text("周二 / 周四推荐 25 分钟内快手菜")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.black)
+
+                    if notificationManager.weekdayDinnerEnabled {
+                        DatePicker(
+                            "提醒时间",
+                            selection: weekdayTimeBinding,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .font(.system(size: 14.5))
+                    }
+
+                    Toggle(isOn: $notificationManager.weekendKitchenEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("周末厨房营业")
+                                .font(.system(size: 15))
+                            Text("周六 09:45 推荐一道周末招牌硬菜")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.black)
+
+                    Toggle(isOn: $notificationManager.pendingWakeupEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("收藏防「吃灰」唤醒")
+                                .font(.system(size: 15))
+                            Text("导入 3 天后提醒尝试待入库或未做菜谱")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.black)
+
+                    Toggle(isOn: $notificationManager.monthlyRecapEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("下厨月度复盘")
+                                .font(.system(size: 15))
+                            Text("每月 1 号 10:00 生成你的私厨月历回顾")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .tint(.black)
+                }
+
+                // 3. 测试体验
+                Section(footer: Text("点击后 5 秒将弹出一条真实的菜谱提醒横幅，点击通知可直接跳入对应菜谱并上报中台打开率与转化率。")) {
+                    Button(action: {
+                        Task {
+                            let ok = await notificationManager.scheduleTestNotification()
+                            alertTitle = ok ? "测试提醒已安排" : "请先开启通知权限"
+                            alertMessage = ok ? "5 秒后将收到一条菜谱提醒，你可以点开体验直达菜谱效果。" : "请在上方开启通知权限后再试。"
+                            showAlert = true
+                        }
+                    }) {
+                        HStack {
+                            Image(systemName: "paperplane.circle.fill")
+                                .foregroundColor(.primary)
+                            Text("发送一条测试提醒（5 秒后）")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundColor(.primary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("下厨提醒设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .font(.system(size: 15, weight: .semibold))
+                }
+            }
+            .onAppear {
+                Task { await notificationManager.refreshAuthorizationStatus() }
+            }
+            .alert(alertTitle, isPresented: $showAlert) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(alertMessage)
+            }
         }
     }
 }

@@ -15,10 +15,43 @@ public struct RawLLMRecipeOutput: Codable {
     public let ingredients: RawIngredients?
     public let steps: [RawStep]?
     public let chefs_notes: [String]?
+
+    public init(
+        category: String?,
+        reason: String?,
+        is_ai_generated: Bool?,
+        name: String?,
+        englishName: String?,
+        subtitle: String?,
+        description: String?,
+        cover_frame: RawCoverFrame?,
+        metrics: RawMetrics?,
+        ingredients: RawIngredients?,
+        steps: [RawStep]?,
+        chefs_notes: [String]?
+    ) {
+        self.category = category
+        self.reason = reason
+        self.is_ai_generated = is_ai_generated
+        self.name = name
+        self.englishName = englishName
+        self.subtitle = subtitle
+        self.description = description
+        self.cover_frame = cover_frame
+        self.metrics = metrics
+        self.ingredients = ingredients
+        self.steps = steps
+        self.chefs_notes = chefs_notes
+    }
     
     public struct RawCoverFrame: Codable {
         public let spec: String?
         public let description: String?
+
+        public init(spec: String?, description: String?) {
+            self.spec = spec
+            self.description = description
+        }
     }
     
     public struct RawMetrics: Codable {
@@ -74,6 +107,42 @@ public struct RawLLMRecipeOutput: Codable {
     }
 }
 
+/// 阶段一：图文菜谱前置守门、图片布局预检、拼图坐标识别与无关图过滤信号
+public struct ImageLayoutInspectionResult: Codable {
+    public let is_food_recipe: Bool?
+    public let non_food_reason: String?
+    public let has_step_collage: Bool?
+    public let has_irrelevant_images: Bool?
+    public let recommended_cover_index: Int?
+    public let images: [ImageLayoutItem]?
+
+    public struct ImageLayoutItem: Codable {
+        public let index: Int
+        public let role: String // "cover" | "ingredients" | "step" | "step_collage" | "irrelevant"
+        public let keep: Bool?
+        public let is_collage: Bool?
+        public let is_multi_dish_collection: Bool?
+        public let split_signal: Bool?
+        public let grid: GridShape?
+        public let panels: [PanelRegion]?
+        public let reason: String?
+    }
+
+    public struct GridShape: Codable {
+        public let rows: Int?
+        public let cols: Int?
+    }
+
+    public struct PanelRegion: Codable {
+        public let order: Int?
+        public let x: Double
+        public let y: Double
+        public let w: Double
+        public let h: Double
+        public let is_step: Bool?
+    }
+}
+
 /// 多模态大模型调用客户端（支持图片 Base64 传输、热更新 Prompt、非食物拦截）
 public final class LLMRecipeClient {
     public static let shared = LLMRecipeClient()
@@ -96,26 +165,157 @@ public final class LLMRecipeClient {
     }
     
     private init() {}
-    
+
+    /// 阶段一：快速预检多张图片的角色分类、多图拼图检测（4/6/9宫格等）、子格坐标识别与无关图过滤信号
+    public func inspectImagesForCollageAndFiltering(
+        images: [UIImage],
+        extraContextText: String? = nil
+    ) async throws -> ImageLayoutInspectionResult {
+        guard !images.isEmpty else {
+            return ImageLayoutInspectionResult(
+                is_food_recipe: true,
+                non_food_reason: nil,
+                has_step_collage: false,
+                has_irrelevant_images: false,
+                recommended_cover_index: nil,
+                images: []
+            )
+        }
+
+        let config = CloudKitConfigManager.shared.activeConfig
+        let endpointStr = config.llmEndpoint.contains("/api/v1/llm/chat")
+            ? config.llmEndpoint
+            : "https://cooky.feidao-digital.cn/api/v1/llm/chat"
+        guard let url = URL(string: endpointStr) else {
+            throw ClientError.networkError("大模型服务地址无效，请检查网络配置后重试")
+        }
+
+        let contextSnippet: String = {
+            let trimmed = (extraContextText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return "" }
+            return "\n# 参考原帖标题/正文片段（仅用于辅助判断图文相关性）:\n\(String(trimmed.prefix(600)))\n"
+        }()
+
+        let imageCountStr = String(format: "%02d", min(images.count, 20))
+        let rawTemplate: String = {
+            if let remoteS1 = config.stage1PromptTemplate?.trimmingCharacters(in: .whitespacesAndNewlines), !remoteS1.isEmpty {
+                return remoteS1
+            }
+            return AppCloudConfig.defaultStage1PromptTemplate
+        }()
+        var stage1Prompt = rawTemplate
+            .replacingOccurrences(of: "{{IMAGE_COUNT}}", with: imageCountStr)
+            .replacingOccurrences(of: "{{CONTEXT_SNIPPET}}", with: contextSnippet)
+        if !rawTemplate.contains("{{CONTEXT_SNIPPET}}"), !contextSnippet.isEmpty {
+            stage1Prompt += "\n" + contextSnippet
+        }
+
+        var contentArray: [[String: Any]] = [
+            ["type": "text", "text": stage1Prompt]
+        ]
+
+        // 端侧先将所有原图拼成「1 张带 #01~#N 编号的预览总图」，仅 1 次 TOS 上传 + 1 张图请求大模型
+        let previewSheet = await Task.detached(priority: .userInitiated) {
+            PhotoStitchProcessor.buildStage1PreviewSheet(images: Array(images.prefix(20)))
+        }.value
+        guard let sheetImg = previewSheet,
+              let sheetJpeg = Self.prepareImageForVLM(sheetImg, maxLongEdge: 1280, maxBytes: 420_000) else {
+            throw ClientError.networkError("预检总图压缩失败")
+        }
+        let stage1TosURIs = await Self.uploadImagesToTOS([sheetJpeg])
+        let imgUrlStr: String = stage1TosURIs?.first ?? "data:image/jpeg;base64,\(sheetJpeg.base64EncodedString())"
+        contentArray.append([
+            "type": "image_url",
+            "image_url": ["url": imgUrlStr]
+        ])
+
+        let requestBody: [String: Any] = [
+            "model": config.llmModelName,
+            "messages": [
+                [
+                    "role": "user",
+                    "content": contentArray
+                ]
+            ],
+            "temperature": 0.1,
+            "thinking": ["type": "disabled"],
+            "response_format": ["type": "json_object"]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let devId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id"), !devId.isEmpty {
+            request.setValue(devId, forHTTPHeaderField: "X-Device-Id")
+        }
+        let billing = CookyCloudSyncManager.currentLLMBillingHeaders()
+        request.setValue(billing.billingType, forHTTPHeaderField: "X-Cooky-Billing-Type")
+        request.setValue(billing.vipTier, forHTTPHeaderField: "X-Cooky-VIP-Tier")
+        request.setValue(billing.quotaSource, forHTTPHeaderField: "X-Cooky-Quota-Source")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: requestBody)
+        request.timeoutInterval = 45
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+            let errString = String(data: data, encoding: .utf8) ?? "HTTP status error"
+            throw ClientError.networkError(errString)
+        }
+
+        guard let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = jsonObject["choices"] as? [[String: Any]],
+              let firstChoice = choices.first,
+              let message = firstChoice["message"] as? [String: Any],
+              let contentString = message["content"] as? String else {
+            throw ClientError.jsonParseError("Stage 1 响应格式缺少 choices[0].message.content")
+        }
+
+        let cleanContent = Self.extractJSONObject(from: contentString)
+        guard let contentData = cleanContent.data(using: .utf8) else {
+            throw ClientError.jsonParseError("Stage 1 无法解析为 UTF-8 数据")
+        }
+        let decoded = try JSONDecoder().decode(ImageLayoutInspectionResult.self, from: contentData)
+        if decoded.is_food_recipe == false {
+            let reason = (decoded.non_food_reason?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? "该内容非食物或菜谱制作流程，无法生成菜谱"
+            throw ClientError.nonFoodCategory(reason: reason)
+        }
+        return decoded
+    }
+
     public func requestRecipeExtraction(
         stitchedImage: UIImage,
         timelineText: String,
         debugTaskId: String? = nil
     ) async throws -> RawLLMRecipeOutput {
+        try await requestRecipeExtraction(
+            stitchedImages: [stitchedImage],
+            timelineText: timelineText,
+            debugTaskId: debugTaskId
+        )
+    }
+
+    public func requestRecipeExtraction(
+        stitchedImages: [UIImage],
+        timelineText: String,
+        debugTaskId: String? = nil
+    ) async throws -> RawLLMRecipeOutput {
         let config = CloudKitConfigManager.shared.activeConfig
         let startTime = Date()
+        let firstPreviewData = stitchedImages.first.flatMap { Self.prepareImageForVLM($0) }
         
-        // 1. 校验 API Key 与 Endpoint，不再静默返回假菜谱兜底
-        guard !config.llmApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let url = URL(string: config.llmEndpoint) else {
-            let err = ClientError.networkError("未配置大模型 API Key（ARK_API_KEY），请在后台或本地配置后重试")
+        // 1. 统一走 ECS 服务端安全代理（大模型 API Key 仅存 ECS 服务端，永不保存在客户端）
+        let endpointStr = config.llmEndpoint.contains("/api/v1/llm/chat")
+            ? config.llmEndpoint
+            : "https://cooky.feidao-digital.cn/api/v1/llm/chat"
+        guard let url = URL(string: endpointStr) else {
+            let err = ClientError.networkError("大模型服务地址无效，请检查网络配置后重试")
             #if DEBUG
             if let taskId = debugTaskId {
                 RecipeDebugTraceStore.shared.saveTrace(
                     taskId: taskId, modelName: config.llmModelName, promptVersion: config.promptVersion,
                     timelineText: timelineText, fullPrompt: config.promptTemplate + "\n\n" + timelineText,
                     rawResponse: "", errorMessage: err.localizedDescription, durationMs: 0,
-                    stitchedImageData: Self.prepareImageForVLM(stitchedImage)
+                    stitchedImageData: firstPreviewData
                 )
             }
             #endif
@@ -123,33 +323,48 @@ public final class LLMRecipeClient {
         }
         
         // 2. 离线规范化压缩：等比限制长边 <= 1280px 并自适应控制 JPEG 体积，兼顾模型识别清晰度与 Token/带宽成本
-        guard let jpegData = Self.prepareImageForVLM(stitchedImage) else {
+        var contentArray: [[String: Any]] = []
+        let prompt = config.promptTemplate + "\n\n# 实时素材 OCR 时间轴日志:\n" + timelineText
+        contentArray.append([
+            "type": "text",
+            "text": prompt
+        ])
+
+        var compressedDatas: [Data] = []
+        for sheet in stitchedImages {
+            if let jpegData = Self.prepareImageForVLM(sheet, maxLongEdge: 1280, maxBytes: 420_000) {
+                compressedDatas.append(jpegData)
+            }
+        }
+        guard !compressedDatas.isEmpty else {
             throw ClientError.networkError("时序图压缩失败")
         }
-        let base64Image = jpegData.base64EncodedString()
-        let dataURI = "data:image/jpeg;base64,\(base64Image)"
+        let stage2TosURIs = await Self.uploadImagesToTOS(compressedDatas)
+        for (pos, data) in compressedDatas.enumerated() {
+            let imgUrlStr: String
+            if let tosURIs = stage2TosURIs, pos < tosURIs.count {
+                imgUrlStr = tosURIs[pos]
+            } else {
+                imgUrlStr = "data:image/jpeg;base64,\(data.base64EncodedString())"
+            }
+            contentArray.append([
+                "type": "image_url",
+                "image_url": ["url": imgUrlStr]
+            ])
+        }
+        let jpegData = compressedDatas[0]
         
         // 3. 构建多模态请求体
-        let prompt = config.promptTemplate + "\n\n# 实时素材 OCR 时间轴日志:\n" + timelineText
-        
         let requestBody: [String: Any] = [
             "model": config.llmModelName,
             "messages": [
                 [
                     "role": "user",
-                    "content": [
-                        [
-                            "type": "text",
-                            "text": prompt
-                        ],
-                        [
-                            "type": "image_url",
-                            "image_url": ["url": dataURI]
-                        ]
-                    ]
+                    "content": contentArray
                 ]
             ],
             "temperature": 0.2,
+            "max_tokens": 8192,
             "thinking": ["type": "disabled"],
             "response_format": ["type": "json_object"]
         ]
@@ -157,7 +372,13 @@ public final class LLMRecipeClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(config.llmApiKey)", forHTTPHeaderField: "Authorization")
+        if let devId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id"), !devId.isEmpty {
+            request.setValue(devId, forHTTPHeaderField: "X-Device-Id")
+        }
+        let billing = CookyCloudSyncManager.currentLLMBillingHeaders()
+        request.setValue(billing.billingType, forHTTPHeaderField: "X-Cooky-Billing-Type")
+        request.setValue(billing.vipTier, forHTTPHeaderField: "X-Cooky-VIP-Tier")
+        request.setValue(billing.quotaSource, forHTTPHeaderField: "X-Cooky-Quota-Source")
         request.httpBody = try? JSONSerialization.data(withJSONObject: requestBody)
         request.timeoutInterval = 90
         
@@ -214,8 +435,8 @@ public final class LLMRecipeClient {
                 )
             }
             #endif
-            // 5. 校验【前置守门】：如果识别为非食物，直接阻断抛出异常并附带简短说明
-            if let cat = output.category, cat == "非食物" {
+            // 5. 校验【前置守门】：如果识别为非食物或未提取出任何真实食材与步骤，直接阻断抛出异常
+            if Self.isNonFoodOutput(output) {
                 let reason = output.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw ClientError.nonFoodCategory(reason: (reason?.isEmpty == false) ? reason! : "该内容非食物或菜谱相关，无法生成菜谱")
             }
@@ -240,9 +461,11 @@ public final class LLMRecipeClient {
     public func requestRecipeExtractionFromText(text: String, debugTaskId: String? = nil) async throws -> RawLLMRecipeOutput {
         let config = CloudKitConfigManager.shared.activeConfig
         let startTime = Date()
-        guard !config.llmApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let url = URL(string: config.llmEndpoint) else {
-            throw ClientError.networkError("未配置大模型 API Key（ARK_API_KEY），请在后台或本地配置后重试")
+        let endpointStr = config.llmEndpoint.contains("/api/v1/llm/chat")
+            ? config.llmEndpoint
+            : "https://cooky.feidao-digital.cn/api/v1/llm/chat"
+        guard let url = URL(string: endpointStr) else {
+            throw ClientError.networkError("大模型服务地址无效，请检查网络配置后重试")
         }
         
         let prompt = config.promptTemplate + "\n\n# 分享链接抓取到的菜谱文本与标题:\n" + text + "\n\n注意：当前仅有文本信息无过程视频截图，请按照场景 B（无制作步骤图）将所有步骤 frame_spec 置空字符串 \"\"，结合烹饪常识补全清晰步骤与合理配比。"
@@ -263,7 +486,13 @@ public final class LLMRecipeClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(config.llmApiKey)", forHTTPHeaderField: "Authorization")
+        if let devId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id"), !devId.isEmpty {
+            request.setValue(devId, forHTTPHeaderField: "X-Device-Id")
+        }
+        let billing = CookyCloudSyncManager.currentLLMBillingHeaders()
+        request.setValue(billing.billingType, forHTTPHeaderField: "X-Cooky-Billing-Type")
+        request.setValue(billing.vipTier, forHTTPHeaderField: "X-Cooky-VIP-Tier")
+        request.setValue(billing.quotaSource, forHTTPHeaderField: "X-Cooky-Quota-Source")
         request.httpBody = try? JSONSerialization.data(withJSONObject: requestBody)
         request.timeoutInterval = 90
         
@@ -306,11 +535,32 @@ public final class LLMRecipeClient {
             )
         }
         #endif
-        if let cat = output.category, cat == "非食物" {
+        if Self.isNonFoodOutput(output) {
             let reason = output.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw ClientError.nonFoodCategory(reason: (reason?.isEmpty == false) ? reason! : "该内容非食物或菜谱相关，无法生成菜谱")
         }
         return output
+    }
+
+    /// 统一非食物/无效菜谱守门校验（兼容模型把「非食物」写在 name 或 category、以及 0 食材 0 步骤的无效链接/乱码文本）
+    private static func isNonFoodOutput(_ output: RawLLMRecipeOutput) -> Bool {
+        let cat = (output.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let title = (output.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nonFoodTokens = [
+            "非食物", "非美食", "非菜谱", "不是食物", "无关内容", "无法识别", "无效链接",
+            "non_food", "non-food", "not_food", "not food"
+        ]
+        if nonFoodTokens.contains(where: { cat.contains($0) || title.contains($0) }) {
+            return true
+        }
+        let totalIngredients = (output.ingredients?.main?.count ?? 0)
+            + (output.ingredients?.auxiliary?.count ?? 0)
+            + (output.ingredients?.seasonings?.count ?? 0)
+        let totalSteps = output.steps?.count ?? 0
+        if totalIngredients == 0 && totalSteps == 0 {
+            return true
+        }
+        return false
     }
     
     private static func extractJSONObject(from raw: String) -> String {
@@ -371,6 +621,82 @@ public final class LLMRecipeClient {
         return targetImage.jpegData(compressionQuality: 0.65)
     }
 
+    // MARK: - 火山引擎 TOS 预签名直传（客户端直传 TOS，ECS 仅传 tos:// Key，零图片中转带宽）
+
+    private struct TosBatchUploadItem: Codable {
+        let objectKey: String
+        let tosUri: String
+        let putUrl: String
+    }
+
+    private struct TosBatchUploadResponse: Codable {
+        let ok: Bool?
+        let items: [TosBatchUploadItem]?
+    }
+
+    /// 批量向 ECS 申请 TOS 预签名 PUT URL，并并发直传图片二进制到火山引擎 TOS；
+    /// 全部上传成功返回对应的 `tos://uploads/...` URI 列表，任意环节失败返回 nil 由调用方自动降级回 Base64。
+    private static func uploadImagesToTOS(_ jpegDatas: [Data]) async -> [String]? {
+        guard !jpegDatas.isEmpty,
+              let baseURL = await MainActor.run(body: { CloudKitConfigManager.shared.resolvedBackendBaseURL() }),
+              let signURL = URL(string: "\(baseURL)/api/v1/tos/upload-urls") else {
+            return nil
+        }
+
+        // 1. 一次请求批量签出 N 张图的预签名 PUT URL（几毫秒）
+        var signReq = URLRequest(url: signURL)
+        signReq.httpMethod = "POST"
+        signReq.timeoutInterval = 8.0
+        signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let devId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id"), !devId.isEmpty {
+            signReq.setValue(devId, forHTTPHeaderField: "X-Device-Id")
+        }
+        let body: [String: Any] = ["count": jpegDatas.count, "ext": "jpg"]
+        signReq.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        guard let (respData, resp) = try? await URLSession.shared.data(for: signReq),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(TosBatchUploadResponse.self, from: respData),
+              let items = decoded.items,
+              items.count == jpegDatas.count else {
+            return nil
+        }
+
+        // 2. 并发 PUT 二进制图片直传 TOS 公网域名（不经过 ECS 带宽）
+        let allSucceeded = await withTaskGroup(of: Bool.self, returning: Bool.self) { group in
+            for (idx, item) in items.enumerated() {
+                let data = jpegDatas[idx]
+                group.addTask {
+                    guard let putURL = URL(string: item.putUrl) else { return false }
+                    var putReq = URLRequest(url: putURL)
+                    putReq.httpMethod = "PUT"
+                    putReq.timeoutInterval = 20.0
+                    putReq.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
+                    do {
+                        let (_, putResp) = try await URLSession.shared.upload(for: putReq, from: data)
+                        if let putHttp = putResp as? HTTPURLResponse, (200...299).contains(putHttp.statusCode) {
+                            return true
+                        }
+                        return false
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            for await ok in group {
+                if !ok { return false }
+            }
+            return true
+        }
+
+        guard allSucceeded else {
+            print("⚠️ [TOS] Direct upload partially failed, falling back to Base64")
+            return nil
+        }
+        print("✅ [TOS] Direct-uploaded \(items.count) image(s) to TOS, bypassing ECS bandwidth")
+        return items.map(\.tosUri)
+    }
+
     // MARK: - URL 归一化菜谱缓存查询、大模型输入/输出落盘与压缩图静默中转归档
 
     private struct RecipeCacheLookupResponse: Codable {
@@ -412,16 +738,19 @@ public final class LLMRecipeClient {
 
     /// 异步上报大模型请求输入与输出到 ECS 落盘，并更新 URL 缓存表
     public func reportRecipeCacheAndLog(
+        taskId: String = "",
         urlKey: String = "",
         platform: String = "",
         sourceUrl: String = "",
         dishName: String = "",
         kind: String = "link",
+        inputType: String = "link",
+        input: String = "",
         cacheHit: Bool = false,
         inputContextText: String = "",
         inputOcrText: String = "",
         output: RawLLMRecipeOutput? = nil,
-        status: String = "completed",
+        status: String = "uncommitted",
         errorMessage: String = "",
         durationMs: Int = 0,
         mediaUrls: [String] = []
@@ -436,18 +765,27 @@ public final class LLMRecipeClient {
             outputJsonStr = s
         }
 
+        // 拍照 / 图片类型不上报具体输入内容；仅链接类型上报原始链接
+        let isMediaOnly = (inputType == "camera" || inputType == "image")
+        let safeInput = isMediaOnly ? "" : (input.isEmpty ? sourceUrl : input)
+        let safeContext = isMediaOnly ? "" : String(inputContextText.prefix(15000))
+        let safeOcr = isMediaOnly ? "" : String(inputOcrText.prefix(25000))
+
         let payload: [String: Any] = [
+            "taskId": taskId,
             "urlKey": urlKey,
             "platform": platform,
             "sourceUrl": sourceUrl,
             "dishName": dishName.isEmpty ? (output?.name ?? "") : dishName,
             "kind": kind,
+            "inputType": inputType,
+            "input": safeInput,
             "promptVersion": cfg.promptVersion,
             "modelName": cfg.llmModelName,
             "deviceId": deviceId,
             "cacheHit": cacheHit,
-            "inputContextText": String(inputContextText.prefix(15000)),
-            "inputOcrText": String(inputOcrText.prefix(25000)),
+            "inputContextText": safeContext,
+            "inputOcrText": safeOcr,
             "outputJson": outputJsonStr,
             "status": status,
             "errorMessage": errorMessage,
@@ -460,6 +798,28 @@ public final class LLMRecipeClient {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 8
+        req.httpBody = body
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    /// 实时同步待入库条目的最终归宿状态至中台审计日志（committed: 已入库 / deleted: 已删除 / non_recipe: 非食谱）
+    public func updateAuditLogStatus(taskId: String, urlKey: String = "", status: String) {
+        guard !taskId.isEmpty || !urlKey.isEmpty,
+              let baseURL = CloudKitConfigManager.shared.resolvedBackendBaseURL(),
+              let url = URL(string: "\(baseURL)/api/v1/recipes/log-status") else { return }
+
+        let deviceId = UserDefaults.standard.string(forKey: "com.flamingowt.cooky_analytics_device_id") ?? ""
+        let payload: [String: Any] = [
+            "taskId": taskId,
+            "urlKey": urlKey,
+            "deviceId": deviceId,
+            "status": status
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 6
         req.httpBody = body
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }

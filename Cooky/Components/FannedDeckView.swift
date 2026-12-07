@@ -80,18 +80,36 @@ public struct FannedDeckView: View {
     
     public var body: some View {
         ZStack {
-            ForEach(0..<min(3, dishes.count), id: \.self) { index in
-                let dish = dishes[index]
-                let angle = Self.fanAngle(for: index)
-                let offset = Self.fanOffset(for: index)
-                
-                deckSlot(
-                    dish: dish,
-                    index: index,
-                    angle: angle,
-                    offset: offset,
-                    zIndex: Double(index + 1)
-                )
+            if dishes.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "fork.knife")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundColor(Color(red: 0.78, green: 0.56, blue: 0.34).opacity(0.75))
+                    
+                    Text("这个菜单还是空的")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                    
+                    Text("去待入库归类，或从其他分类拖入菜谱")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(uiColor: .tertiaryLabel))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 20)
+            } else {
+                ForEach(0..<min(3, dishes.count), id: \.self) { index in
+                    let dish = dishes[index]
+                    let angle = Self.fanAngle(for: index)
+                    let offset = Self.fanOffset(for: index)
+                    
+                    deckSlot(
+                        dish: dish,
+                        index: index,
+                        angle: angle,
+                        offset: offset,
+                        zIndex: Double(index + 1)
+                    )
+                }
             }
         }
         .frame(height: 165)

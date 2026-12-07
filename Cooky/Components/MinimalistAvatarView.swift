@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct MinimalistAvatarView: View {
     @ObservedObject private var dataManager = RecipeDataManager.shared
+    @ObservedObject private var cloudSync = CookyCloudSyncManager.shared
     public let size: CGFloat
     public let showCameraBadge: Bool
     public var onCameraTap: (() -> Void)? = nil
@@ -16,7 +17,26 @@ public struct MinimalistAvatarView: View {
         ZStack(alignment: .bottomTrailing) {
             // Main Black & White Minimalist Avatar (黑白色简约默认风格)
             Group {
-                if let data = dataManager.customAvatarData, let uiImage = UIImage(data: data) {
+                if cloudSync.isGuestMode {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color(red: 0.84, green: 0.84, blue: 0.86),
+                                        Color(red: 0.74, green: 0.74, blue: 0.77)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        
+                        Image(systemName: "person.fill")
+                            .font(.system(size: size * 0.44, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.92))
+                    }
+                    .frame(width: size, height: size)
+                } else if let data = dataManager.customAvatarData, let uiImage = UIImage(data: data) {
                     Image(uiImage: uiImage)
                         .resizable()
                         .scaledToFill()

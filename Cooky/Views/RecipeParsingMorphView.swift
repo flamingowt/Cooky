@@ -104,7 +104,7 @@ public struct RecipeParsingMorphView: View {
             
             // 3. 状态文案
             HStack(spacing: 3) {
-                Text(isCollapsed ? "正在解析菜谱" : (workflowManager.statusMessage.isEmpty ? stageTitles[currentStage] : workflowManager.statusMessage))
+                Text(isCollapsed ? "正在解析菜谱" : stageTitles[currentStage])
                     .font(.system(size: isCollapsed ? 13.5 : 15, weight: .medium))
                     .foregroundColor(Color(uiColor: .label).opacity(0.92))
                     .lineLimit(1)

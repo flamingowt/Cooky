@@ -41,7 +41,7 @@ extension DishCategory {
             englishName: "Classic Rice Bowls",
             subtitle: "粒粒香浓 · 碳水带来的纯粹治愈",
             updatedTimeAgo: "刚刚",
-            iconName: "takeoutbag.and.cup.and.straw.fill",
+            iconName: "🍚",
             dishes: [
                 Dish(
                     id: "preset_01",
@@ -223,7 +223,7 @@ extension DishCategory {
             englishName: "Artisanal Noodles",
             subtitle: "麦香劲道 · 浓缩汤底与手工面韵",
             updatedTimeAgo: "刚刚",
-            iconName: "flame.fill",
+            iconName: "🍜",
             dishes: [
                 Dish(
                     id: "preset_05",
@@ -401,7 +401,7 @@ extension DishCategory {
             englishName: "Signature Stir-Fries",
             subtitle: "猛火快炒 · 锅气升腾的下饭佳肴",
             updatedTimeAgo: "刚刚",
-            iconName: "frying.pan.fill",
+            iconName: "🍳",
             dishes: [
                 Dish(
                     id: "preset_09",
@@ -569,7 +569,7 @@ extension DishCategory {
             englishName: "Crafted Beverages",
             subtitle: "鲜果茶咖 · 唤醒味蕾的微醺与清爽",
             updatedTimeAgo: "刚刚",
-            iconName: "cup.and.saucer.fill",
+            iconName: "🧋",
             dishes: [
                 Dish(
                     id: "preset_13",

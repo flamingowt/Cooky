@@ -3,7 +3,6 @@ import SwiftUI
 public struct JiggleModifier: ViewModifier {
     public let isJiggling: Bool
     public let seed: Int
-    @State private var animate: Bool = false
     
     public init(isJiggling: Bool, seed: Int = 0) {
         self.isJiggling = isJiggling
@@ -11,30 +10,20 @@ public struct JiggleModifier: ViewModifier {
     }
     
     public func body(content: Content) -> some View {
-        let duration = 0.125 + Double(seed % 4) * 0.015
-        let delay = Double(seed % 5) * 0.02
+        let period = 0.25 + Double(seed % 4) * 0.03
+        let phase = Double(seed % 5) * 0.6
         
-        content
-            .rotationEffect(.degrees(isJiggling ? (animate ? 1.3 : -1.3) : 0))
-            .offset(
-                x: isJiggling ? (animate ? 0.5 : -0.5) : 0,
-                y: isJiggling ? (animate ? -0.4 : 0.4) : 0
-            )
-            .animation(
-                isJiggling ?
-                Animation.easeInOut(duration: duration)
-                    .repeatForever(autoreverses: true)
-                    .delay(delay) : .default,
-                value: isJiggling ? animate : false
-            )
-            .onAppear {
-                if isJiggling {
-                    animate = true
-                }
+        if isJiggling {
+            TimelineView(.animation) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let wave = sin((t / period) * 2.0 * .pi + phase)
+                content
+                    .rotationEffect(.degrees(wave * 1.3))
+                    .offset(x: wave * 0.5, y: -wave * 0.4)
             }
-            .onChange(of: isJiggling) { newValue in
-                animate = newValue
-            }
+        } else {
+            content
+        }
     }
 }
 

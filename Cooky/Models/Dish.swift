@@ -251,6 +251,37 @@ public struct Dish: Identifiable, Hashable, Codable {
     public let isAIGenerated: Bool
     public let sourceURL: String?
 
+    /// 是否为 App 官方预置菜谱
+    public var isPreset: Bool {
+        id.hasPrefix("preset_")
+    }
+
+    public func withCategoryId(_ newCategoryId: String) -> Dish {
+        Dish(
+            id: id,
+            name: name,
+            englishName: englishName,
+            categoryId: newCategoryId,
+            imageName: imageName,
+            subtitle: subtitle,
+            description: description,
+            tag: tag,
+            rating: rating,
+            cookingTime: cookingTime,
+            calories: calories,
+            ingredients: ingredients,
+            flavor: flavor,
+            customMainIngredients: customMainIngredients,
+            customAuxiliaryIngredients: customAuxiliaryIngredients,
+            customSeasonings: customSeasonings,
+            customSteps: customSteps,
+            customChefNotes: customChefNotes,
+            customDifficulty: customDifficulty,
+            isAIGenerated: isAIGenerated,
+            sourceURL: sourceURL
+        )
+    }
+
     /// 从 sourceURL（或包含链接的分享文案）中提取首个可跳转的 http/https URL
     public var extractedSourceURL: URL? {
         guard let raw = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
@@ -274,7 +305,7 @@ public struct Dish: Identifiable, Hashable, Codable {
             switch customDifficulty.lowercased() {
             case "easy", "简单": return "简单"
             case "medium", "适中": return "适中"
-            case "chef", "进阶": return "进阶"
+            case "chef", "hard", "difficult", "进阶", "困难": return "进阶"
             default: return customDifficulty
             }
         }

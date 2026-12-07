@@ -50,9 +50,11 @@ public struct CategoryListView: View {
     @State private var coachScrollTarget: String? = nil
     @State private var firstCategoryCardFrame: CGRect = .zero
     @State private var addCategoryCardFrame: CGRect = .zero
-    @State private var lastCheckedPasteboardChangeCount: Int = -1
+    @AppStorage("cooky_last_clipboard_change_count") private var lastCheckedPasteboardChangeCount: Int = -1
     @State private var detectedClipboardLink: String? = nil
     @State private var showClipboardEnvelope: Bool = false
+    @State private var openedImportFromClipboard: Bool = false
+    private static var hasCheckedClipboardOnColdLaunch: Bool = false
 
     @Namespace private var animationNamespace
     @State private var activeCategory: DishCategory
@@ -154,6 +156,16 @@ public struct CategoryListView: View {
                                     Color.clear
                                         .frame(width: 40, height: 40)
                                         .anchorPreference(key: PlusButtonAnchorKey.self, value: .bounds) { $0 }
+                                        .background(
+                                            GeometryReader { geo in
+                                                let frame = geo.frame(in: .global)
+                                                Color.clear
+                                                    .onAppear { OnboardingAnchorStore.shared.updatePlusFrame(frame) }
+                                                    .onChange(of: frame) { _, newFrame in
+                                                        OnboardingAnchorStore.shared.updatePlusFrame(newFrame)
+                                                    }
+                                            }
+                                        )
                                     
                                     // Queue Button with pending count badge (加号右边新增待入库队列图标)
                                     ZStack(alignment: .topTrailing) {
@@ -251,15 +263,20 @@ public struct CategoryListView: View {
                             y: (isBeingDragged && !isSettlingCategoryDrag) ? 10 : 0
                         )
                         .zIndex(isBeingDragged ? 999 : Double(50 - index))
+                        .transition(.asymmetric(insertion: .opacity, removal: .scale(scale: 0.88).combined(with: .opacity)))
                         .background(
                             Group {
                                 if index == 0 {
                                     GeometryReader { geo in
                                         let frame = geo.frame(in: .global)
                                         Color.clear
-                                            .onAppear { firstCategoryCardFrame = frame }
+                                            .onAppear {
+                                                firstCategoryCardFrame = frame
+                                                OnboardingAnchorStore.shared.updateFirstCardFrame(frame)
+                                            }
                                             .onChange(of: frame) { _, newFrame in
                                                 firstCategoryCardFrame = newFrame
+                                                OnboardingAnchorStore.shared.updateFirstCardFrame(newFrame)
                                             }
                                     }
                                 }
@@ -359,9 +376,13 @@ public struct CategoryListView: View {
                                 GeometryReader { geo in
                                     let frame = geo.frame(in: .global)
                                     Color.clear
-                                        .onAppear { addCategoryCardFrame = frame }
+                                        .onAppear {
+                                            addCategoryCardFrame = frame
+                                            OnboardingAnchorStore.shared.updateAddCategoryCardFrame(frame)
+                                        }
                                         .onChange(of: frame) { _, newFrame in
                                             addCategoryCardFrame = newFrame
+                                            OnboardingAnchorStore.shared.updateAddCategoryCardFrame(newFrame)
                                         }
                                 }
                             )
@@ -383,9 +404,12 @@ public struct CategoryListView: View {
                 }
             }
             .scrollDisabled(isOverlayActive)
+            .onReceive(OnboardingAnchorStore.shared.$scrollCommand.compactMap { $0 }) { target in
+                coachScrollTarget = target
+            }
             .onChange(of: coachScrollTarget) { _, target in
                 guard let target = target else { return }
-                withAnimation(.spring(response: 0.65, dampingFraction: 0.88)) {
+                withAnimation(.easeInOut(duration: 0.36)) {
                     proxy.scrollTo(target, anchor: target == "add_category_empty_card" ? .bottom : .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -451,6 +475,7 @@ public struct CategoryListView: View {
                         },
                         onSelectLink: {
                             AnalyticsManager.shared.track(eventName: "import_click", properties: ["source": "link", "entry": "fab"])
+                            openedImportFromClipboard = false
                             showImportRecipeSheet = true
                         }
                     )
@@ -477,7 +502,7 @@ public struct CategoryListView: View {
         .photosPicker(
             isPresented: $showAlbumPicker,
             selection: $selectedPhotosItems,
-            maxSelectionCount: 9,
+            maxSelectionCount: 20,
             matching: .any(of: [.images, .videos]),
             photoLibrary: .shared()
         )
@@ -494,6 +519,7 @@ public struct CategoryListView: View {
             case "album":
                 showAlbumPicker = true
             default:
+                openedImportFromClipboard = false
                 showImportRecipeSheet = true
             }
         }
@@ -517,7 +543,7 @@ public struct CategoryListView: View {
                 var loadedImages: [UIImage] = []
                 for item in picked {
                     if let data = try? await item.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
+                       let img = PhotoStitchProcessor.downsampledImage(from: data, maxPixelSize: 1600) {
                         loadedImages.append(img)
                     }
                 }
@@ -528,10 +554,12 @@ public struct CategoryListView: View {
         }
         .sheet(isPresented: $showImportRecipeSheet, onDismiss: {
             detectedClipboardLink = nil
+            openedImportFromClipboard = false
         }) {
             RecipeImportSourcePickerSheet(
                 startWithLinkEditor: true,
-                prefilledLinkText: detectedClipboardLink
+                prefilledLinkText: detectedClipboardLink,
+                autoDetectedClipboardURL: openedImportFromClipboard
             )
             .presentationDetents([.height(420)])
             .presentationDragIndicator(.visible)
@@ -574,58 +602,10 @@ public struct CategoryListView: View {
                 .zIndex(999)
             }
         }
-        .overlay {
-            if showFirstRunCoach {
-                FirstRunCoachOverlay(
-                    firstCategoryCardFrame: firstCategoryCardFrame,
-                    addCategoryCardFrame: addCategoryCardFrame,
-                    onEnterEditDemo: {
-                        dataManager.enterEditMode()
-                    },
-                    onScrollToAddCategory: {
-                        coachScrollTarget = "add_category_empty_card"
-                    },
-                    onExitEditAndScrollTop: {
-                        dataManager.exitEditMode()
-                        coachScrollTarget = "category_top_header"
-                    },
-                    onUserSwipedToCalendar: {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            showFirstRunCoach = false
-                        }
-                        onGoToCalendar?()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                            NotificationCenter.default.post(
-                                name: Notification.Name("CookyShowCalendarCoachFinal"),
-                                object: nil
-                            )
-                        }
-                    },
-                    onSkipAll: {
-                        NotificationCenter.default.post(
-                            name: Notification.Name("CookyCoachCancelled"),
-                            object: nil
-                        )
-                        dataManager.exitEditMode()
-                        coachScrollTarget = "category_top_header"
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            showFirstRunCoach = false
-                        }
-                        hasSeenFirstRunCoach = true
-                    }
-                )
-                .transition(.opacity)
-                .zIndex(1200)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyCoachDismissHomeOverlay"))) { _ in
-            showFirstRunCoach = false
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    checkClipboardForSharedLink()
-                }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            // 仅在真正从后台/其他 App 切回前台时检测剪贴板，彻底避免日历切换、上滑手势或控制中心误触发
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                checkClipboardForSharedLink()
             }
         }
         .onAppear {
@@ -635,16 +615,10 @@ public struct CategoryListView: View {
                 "total_dish_count": dataManager.categories.reduce(0) { $0 + $1.dishes.count },
                 "pending_count": queueManager.pendingItems.count
             ])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                checkClipboardForSharedLink()
-            }
-            if !hasSeenFirstRunCoach {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                    if !isExpanded && !showClipboardEnvelope {
-                        withAnimation(.easeOut(duration: 0.35)) {
-                            showFirstRunCoach = true
-                        }
-                    }
+            if !Self.hasCheckedClipboardOnColdLaunch {
+                Self.hasCheckedClipboardOnColdLaunch = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    checkClipboardForSharedLink()
                 }
             }
         }
@@ -821,7 +795,7 @@ public struct CategoryListView: View {
         }
     }
     
-    // MARK: - 剪贴板分享链接自动识别（小红书 / 抖音 / B站 / 下厨房等）
+    // MARK: - 剪贴板分享链接自动识别（零系统弹窗：仅无打扰检测 URL 模式，直接拉起粘贴面板）
     private func checkClipboardForSharedLink() {
         // 已有弹窗打开时不打断当前操作
         guard !showClipboardEnvelope,
@@ -837,7 +811,7 @@ public struct CategoryListView: View {
         let currentChangeCount = pb.changeCount
         guard currentChangeCount != lastCheckedPasteboardChangeCount else { return }
 
-        // 使用 iOS 系统无打扰模式检测剪贴板是否含网页链接，避免非链接文本触发系统粘贴弹窗
+        // 使用 iOS 系统无打扰模式检测剪贴板是否含网页链接，不读取 pb.string 从而彻底避免触发系统粘贴权限弹窗
         pb.detectPatterns(for: [.probableWebURL]) { result in
             guard case .success(let patterns) = result,
                   patterns.contains(.probableWebURL) else {
@@ -851,26 +825,28 @@ public struct CategoryListView: View {
                 self.lastCheckedPasteboardChangeCount = currentChangeCount
                 guard !self.showClipboardEnvelope,
                       !self.showImportRecipeSheet,
-                      let raw = pb.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !raw.isEmpty else {
-                    return
-                }
-                // 校验确实包含 http/https 链接且未重复弹出过
-                guard raw.range(of: #"https?://[^\s]+"#, options: .regularExpression) != nil,
-                      raw != self.lastPromptedClipboardLink else {
+                      !self.showPendingQueueSheet,
+                      !self.showAddCategorySheet,
+                      !self.showCameraCapture,
+                      !self.showAlbumPicker else {
                     return
                 }
 
-                self.lastPromptedClipboardLink = raw
-                self.detectedClipboardLink = raw
-                let domain = AnalyticsManager.extractDomain(from: raw)
+                // 仅当确实有新复制的网页链接时读取并预填到粘贴面板，用户只需确认点击「开始解析」
+                let pasted = pb.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !pasted.isEmpty,
+                      RecipeAIWorkflowManager.extractFirstValidWebURL(from: pasted) != nil else {
+                    return
+                }
+
+                self.detectedClipboardLink = pasted
+                self.openedImportFromClipboard = true
                 AnalyticsManager.shared.track(eventName: "import_click", properties: [
                     "source": "link",
-                    "entry": "clipboard_envelope",
-                    "link_domain": domain
+                    "entry": "clipboard_auto_sheet"
                 ])
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                self.showClipboardEnvelope = true
+                self.showImportRecipeSheet = true
             }
         }
     }
@@ -951,42 +927,42 @@ public struct CategoryListView: View {
     
 
     
-    // MARK: - Empty New Category Card (Sleek dashed-border add-category card)
+    // MARK: - Empty New Category Card (与普通大类卡片完全一致的 284pt 高度与 28pt 圆角)
     private var newCategoryEmptyCard: some View {
         Button(action: {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             showAddCategorySheet = true
         }) {
-            VStack(spacing: 10) {
+            VStack(spacing: 14) {
                 ZStack {
                     Circle()
                         .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 58, height: 58)
                     
                     Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 24, weight: .semibold))
                         .foregroundColor(.primary)
                 }
                 
-                VStack(spacing: 3) {
+                VStack(spacing: 4) {
                     Text("添加新分类")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16.5, weight: .semibold))
                         .foregroundColor(.primary)
                     Text("自定义你的私厨菜单分类")
-                        .font(.system(size: 12, weight: .regular))
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundColor(.secondary)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 120)
+            .frame(height: 284)
             .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.75))
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.78))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .strokeBorder(
-                        style: StrokeStyle(lineWidth: 1.5, dash: [7, 6])
+                        style: StrokeStyle(lineWidth: 1.5, dash: [8, 6])
                     )
                     .foregroundColor(Color(uiColor: .separator).opacity(0.75))
             )
@@ -1132,7 +1108,8 @@ private struct BrandTitleLogoView: View {
     
     var body: some View {
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = trimmed.isEmpty ? "船长" : String(trimmed.prefix(4))
+        let clamped = RecipeDataManager.clampedNickname(trimmed)
+        let displayName = clamped.isEmpty ? "船长" : clamped
         
         HStack(alignment: .top, spacing: 2) {
             HStack(alignment: .lastTextBaseline, spacing: 0.5) {

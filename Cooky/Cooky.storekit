@@ -1,0 +1,181 @@
+{
+  "identifier" : "A4F1D2C3-9E8B-4A7C-9D1E-2B3C4D5E6F01",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "168.00",
+      "familyShareable" : false,
+      "internalID" : "6700000101",
+      "localizations" : [
+        {
+          "description" : "一次开通永久有效，每月含 30 次 AI 菜谱解析",
+          "displayName" : "早鸟永久 VIP",
+          "locale" : "zh_CN"
+        }
+      ],
+      "productID" : "com.flamingowt.cooky.vip.lifetime",
+      "referenceName" : "Early Bird Lifetime VIP",
+      "type" : "NonConsumable"
+    },
+    {
+      "displayPrice" : "12.00",
+      "familyShareable" : false,
+      "internalID" : "6700000201",
+      "localizations" : [
+        {
+          "description" : "增加 20 次 AI 菜谱解析额度，永久有效可叠加",
+          "displayName" : "20 次加量包",
+          "locale" : "zh_CN"
+        }
+      ],
+      "productID" : "com.flamingowt.cooky.pack.20",
+      "referenceName" : "20 Parse Top-Up Pack",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "28.00",
+      "familyShareable" : false,
+      "internalID" : "6700000202",
+      "localizations" : [
+        {
+          "description" : "增加 60 次 AI 菜谱解析额度，永久有效可叠加",
+          "displayName" : "60 次加量包",
+          "locale" : "zh_CN"
+        }
+      ],
+      "productID" : "com.flamingowt.cooky.pack.60",
+      "referenceName" : "60 Parse Top-Up Pack",
+      "type" : "Consumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "6700000001",
+    "_developerTeamID" : "FLAMINGOWT",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "zh_CN",
+    "_storefront" : "CHN",
+    "_storeKitErrors" : [
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Load Products"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Purchase"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Verification"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Store Sync"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Subscription Status"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Transaction"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Manage Subscriptions Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Refund Request Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Offer Code Redeem Sheet"
+      }
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "21500001",
+      "localizations" : [
+        {
+          "description" : "Cooky 私厨会员订阅",
+          "displayName" : "Cooky 私厨会员",
+          "locale" : "zh_CN"
+        }
+      ],
+      "name" : "CookyVIP",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "18.00",
+          "familyShareable" : false,
+          "groupNumber" : 2,
+          "internalID" : "6700000301",
+          "introductoryOffer" : {
+            "internalID" : "6700000399",
+            "paymentMode" : "payAsYouGo",
+            "displayPrice" : "12.00",
+            "subscriptionPeriod" : "P1M",
+            "numberOfPeriods" : 1
+          },
+          "localizations" : [
+            {
+              "description" : "首月 ¥12，次月起 ¥18/月，每月 60 次 AI 解析",
+              "displayName" : "月度私厨",
+              "locale" : "zh_CN"
+            }
+          ],
+          "productID" : "com.flamingowt.cooky.vip.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Monthly VIP",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        },
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "128.00",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6700000302",
+          "localizations" : [
+            {
+              "description" : "每年 ¥128，每月享 60 次 AI 菜谱解析",
+              "displayName" : "年度私厨",
+              "locale" : "zh_CN"
+            }
+          ],
+          "productID" : "com.flamingowt.cooky.vip.annual",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Annual VIP",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}
