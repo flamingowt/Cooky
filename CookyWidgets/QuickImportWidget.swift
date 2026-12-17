@@ -21,6 +21,7 @@ struct QuickImportProvider: TimelineProvider {
 }
 
 struct QuickImportWidgetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let entry: QuickImportEntry
     
     var body: some View {
@@ -45,7 +46,7 @@ struct QuickImportWidgetView: View {
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.045))
+                        .background(WidgetTheme.pillSurface(for: colorScheme))
                         .clipShape(Capsule())
                 }
                 .frame(width: contentWidth)
@@ -81,7 +82,7 @@ struct QuickImportWidgetView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .containerBackground(for: .widget) {
-            Color(uiColor: .systemGroupedBackground)
+            WidgetTheme.containerBackground(for: colorScheme)
         }
     }
     
@@ -96,7 +97,7 @@ struct QuickImportWidgetView: View {
             VStack(spacing: 8) {
                 ZStack {
                     Circle()
-                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        .fill(WidgetTheme.iconCircleSurface(for: colorScheme))
                         .frame(width: 38, height: 38)
                     
                     Image(systemName: icon)
@@ -112,12 +113,12 @@ struct QuickImportWidgetView: View {
             .frame(width: width, height: height)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(uiColor: .systemBackground))
-                    .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+                    .fill(WidgetTheme.cardSurface(for: colorScheme))
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.045), radius: 5, y: 2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.black.opacity(0.055), lineWidth: 0.6)
+                    .stroke(WidgetTheme.cardBorder(for: colorScheme), lineWidth: 0.6)
             )
         }
     }

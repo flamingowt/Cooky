@@ -25,6 +25,7 @@
 		7043B459BFED1741B8A59454 /* ToastBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A72AAA964D963918C00F9CB /* ToastBannerView.swift */; };
 		7736C7E8AD8A81A299F5358D /* CloudKitConfigManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */; };
 		C00100000000000000000001 /* CookyCloudSyncManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00200000000000000000001 /* CookyCloudSyncManager.swift */; };
+		C00100000000000000000002 /* CookyECSBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00200000000000000000002 /* CookyECSBackupManager.swift */; };
 		B10100000000000000000001 /* CookyStoreKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10200000000000000000001 /* CookyStoreKitManager.swift */; };
 		N00100000000000000000001 /* CookyNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = N00200000000000000000001 /* CookyNotificationManager.swift */; };
 		A1B2C3D4E5F6012345678901 /* AnalyticsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6012345678902 /* AnalyticsManager.swift */; };
@@ -126,6 +127,7 @@
 		EC95483E684025116C840B64 /* AddCategorySheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddCategorySheet.swift; sourceTree = "<group>"; };
 		F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitConfigManager.swift; sourceTree = "<group>"; };
 		C00200000000000000000001 /* CookyCloudSyncManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookyCloudSyncManager.swift; sourceTree = "<group>"; };
+		C00200000000000000000002 /* CookyECSBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookyECSBackupManager.swift; sourceTree = "<group>"; };
 		B10200000000000000000001 /* CookyStoreKitManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookyStoreKitManager.swift; sourceTree = "<group>"; };
 		N00200000000000000000001 /* CookyNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CookyNotificationManager.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6012345678902 /* AnalyticsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AnalyticsManager.swift; path = ../Analytics/AnalyticsManager.swift; sourceTree = "<group>"; };
@@ -249,6 +251,7 @@
 			children = (
 				F1998786D49A011CE7E712BC /* CloudKitConfigManager.swift */,
 				C00200000000000000000001 /* CookyCloudSyncManager.swift */,
+				C00200000000000000000002 /* CookyECSBackupManager.swift */,
 				B10200000000000000000001 /* CookyStoreKitManager.swift */,
 				N00200000000000000000001 /* CookyNotificationManager.swift */,
 				A1B2C3D4E5F6012345678905 /* RecipeDebugTraceStore.swift */,
@@ -383,6 +386,7 @@
 				48C8DF3E24F6DD1C10138445 /* CategoryListView.swift in Sources */,
 				7736C7E8AD8A81A299F5358D /* CloudKitConfigManager.swift in Sources */,
 				C00100000000000000000001 /* CookyCloudSyncManager.swift in Sources */,
+				C00100000000000000000002 /* CookyECSBackupManager.swift in Sources */,
 				B10100000000000000000001 /* CookyStoreKitManager.swift in Sources */,
 				N00100000000000000000001 /* CookyNotificationManager.swift in Sources */,
 				A1B2C3D4E5F6012345678901 /* AnalyticsManager.swift in Sources */,
@@ -448,7 +452,7 @@
 				CODE_SIGN_ENTITLEMENTS = Cooky/Cooky.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = P8CGPW938F;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Cooky/Info.plist;
@@ -479,7 +483,7 @@
 				CODE_SIGN_ENTITLEMENTS = Cooky/Cooky.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = P8CGPW938F;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Cooky/Info.plist;
@@ -626,8 +630,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = CookyWidgets/CookyWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = P8CGPW938F;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CookyWidgets/Info.plist;
@@ -654,8 +659,9 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
+				CODE_SIGN_ENTITLEMENTS = CookyWidgets/CookyWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEVELOPMENT_TEAM = P8CGPW938F;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CookyWidgets/Info.plist;

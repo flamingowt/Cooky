@@ -130,6 +130,7 @@ struct CookyApp: App {
             if newPhase == .active {
                 CloudKitConfigManager.shared.fetchRemoteHTTPConfigIfNeeded()
                 CookyCloudSyncManager.shared.startAutoSync()
+                CookyECSBackupManager.shared.scheduleBackup(delaySeconds: 4.0)
                 CookyCloudSyncManager.shared.refreshMonthlyQuotaIfNeeded()
                 Task { await CookyStoreKitManager.shared.refreshEntitlements() }
                 Task { await CookyNotificationManager.shared.refreshAuthorizationStatus() }

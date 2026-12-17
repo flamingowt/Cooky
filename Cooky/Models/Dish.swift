@@ -250,6 +250,7 @@ public struct Dish: Identifiable, Hashable, Codable {
     public let customDifficulty: String?
     public let isAIGenerated: Bool
     public let sourceURL: String?
+    public let parseTaskId: String?
 
     /// 是否为 App 官方预置菜谱
     public var isPreset: Bool {
@@ -278,7 +279,8 @@ public struct Dish: Identifiable, Hashable, Codable {
             customChefNotes: customChefNotes,
             customDifficulty: customDifficulty,
             isAIGenerated: isAIGenerated,
-            sourceURL: sourceURL
+            sourceURL: sourceURL,
+            parseTaskId: parseTaskId
         )
     }
 
@@ -470,7 +472,8 @@ public struct Dish: Identifiable, Hashable, Codable {
         customChefNotes: [String]? = nil,
         customDifficulty: String? = nil,
         isAIGenerated: Bool = false,
-        sourceURL: String? = nil
+        sourceURL: String? = nil,
+        parseTaskId: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -493,6 +496,7 @@ public struct Dish: Identifiable, Hashable, Codable {
         self.customDifficulty = customDifficulty
         self.isAIGenerated = isAIGenerated
         self.sourceURL = sourceURL
+        self.parseTaskId = parseTaskId
     }
     
     public init(from decoder: Decoder) throws {
@@ -518,6 +522,7 @@ public struct Dish: Identifiable, Hashable, Codable {
         customDifficulty = try c.decodeIfPresent(String.self, forKey: .customDifficulty)
         isAIGenerated = try c.decodeIfPresent(Bool.self, forKey: .isAIGenerated) ?? false
         sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
+        parseTaskId = try c.decodeIfPresent(String.self, forKey: .parseTaskId)
     }
 }
 

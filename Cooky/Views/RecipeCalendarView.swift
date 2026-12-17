@@ -133,6 +133,14 @@ public struct RecipeCalendarView: View {
             .presentationDetents([.fraction(0.76), .large])
             .presentationDragIndicator(.visible)
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyTriggerCheckinCamera"))) { _ in
+            let today = Date()
+            currentMonth = today
+            currentWeekAnchor = today
+            selectedDate = today
+            quickCameraTargetDate = today
+            showQuickTodayCamera = true
+        }
         .fullScreenCover(isPresented: $showQuickTodayCamera) {
             CalendarSystemCameraPicker { image in
                 showQuickTodayCamera = false
@@ -203,21 +211,11 @@ public struct RecipeCalendarView: View {
             AnalyticsManager.shared.trackPageView("recipe_calendar")
         }
         #if DEBUG
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoOpenPlanner"))) { _ in
-            if remainingFutureDaysInMonth(currentMonth).count < 7,
-               let nextMonth = calendar.date(byAdding: .month, value: 1, to: currentMonth) {
-                currentMonth = nextMonth
-            }
-            showMonthPlannerSheet = true
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoAddCalendarPhoto"))) { _ in
+            promoAddTodayCalendarPhoto()
         }
-        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoGeneratePlan"))) { _ in
-            showMonthPlannerSheet = false
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                generateMonthlyPlan(dishesPerDay: 2, skipExisting: false)
-                if let firstDay = remainingFutureDaysInMonth(currentMonth).first {
-                    selectedDate = firstDay
-                }
-            }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoOpenCalendarPhoto"))) { _ in
+            promoOpenTodayCalendarPhoto()
         }
         #endif
         .onDisappear {
@@ -1660,6 +1658,37 @@ public struct RecipeCalendarView: View {
         }
     }
     
+    #if DEBUG
+    private func promoAddTodayCalendarPhoto() {
+        let today = Date()
+        currentMonth = today
+        currentWeekAnchor = today
+        selectedDate = today
+        if let img = UIImage(named: "preset_01_cover") {
+            addPhotoRecord(image: img, title: "番茄滑蛋肥牛饭", on: today)
+        }
+    }
+
+    private func promoOpenTodayCalendarPhoto() {
+        let today = Date()
+        guard let photoRec = cookingRecords.first(where: { rec in
+            calendar.isDate(rec.date, inSameDayAs: today) && rec.photoFileName != nil
+        }),
+              let fn = photoRec.photoFileName else { return }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "M月d日"
+        let payload = CalendarPhotoCardPayload(
+            id: photoRec.id,
+            fileName: fn,
+            title: photoRec.customTitle ?? "下厨随手拍",
+            note: photoRec.note ?? "今日下厨打卡",
+            dateLabel: df.string(from: photoRec.date)
+        )
+        onSelectCalendarDeck?([.photo(payload)], 0, .zero)
+    }
+    #endif
+
     private func addPhotoRecord(image: UIImage, title: String, on date: Date) {
         guard let fileName = CookingRecord.savePhoto(image) else {
             dataManager.showToast("照片保存失败，请重试")

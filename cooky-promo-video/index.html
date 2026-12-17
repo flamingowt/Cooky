@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html
+  lang="zh-CN"
+  data-composition-variables='[
+    {"id":"brandName","type":"string","label":"Brand Name","default":"Cooky"},
+    {"id":"tagline","type":"string","label":"Tagline","default":"你的 AI 私房菜谱书"},
+    {"id":"scene1Title","type":"string","label":"Scene 1 Title","default":"链接一键导入 · 扇形展开"},
+    {"id":"scene2Title","type":"string","label":"Scene 2 Title","default":"3D 翻卡 · 上滑丝滑全屏"},
+    {"id":"scene3Title","type":"string","label":"Scene 3 Title","default":"做菜日历 · 一键规划三餐"},
+    {"id":"outroSub","type":"string","label":"Outro Subtitle","default":"把三餐烟火气，装进一本耐看的私房菜谱"},
+    {"id":"bgWarm","type":"color","label":"Background Cream","default":"#FBF7F0"},
+    {"id":"accent","type":"color","label":"Terracotta Accent","default":"#D95D28"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Cooky iOS App Preview (886×1920)</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #FBF7F0; }
+      #root { position: relative; width: 886px; height: 1920px; overflow: hidden; background: #FBF7F0; }
+      .video-clip { position: absolute; left: 103px; top: 340px; width: 680px; height: 1478px; border-radius: 68px; object-fit: cover; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="22" data-width="886" data-height="1920">
+      <video id="clip-import" class="clip video-clip" src="assets/clips/clean_import.mp4" muted data-start="2.2" data-duration="6.1" data-track-index="1"></video>
+      <video id="clip-detail" class="clip video-clip" src="assets/clips/clean_detail.mp4" muted data-start="8.3" data-duration="5.6" data-track-index="1"></video>
+      <video id="clip-plan" class="clip video-clip" src="assets/clips/clean_plan.mp4" muted data-start="13.9" data-duration="5.5" data-track-index="1"></video>
+      <audio id="bgm-upbeat" class="clip" src="assets/cooky_upbeat_bgm.m4a" data-start="0" data-duration="22" data-track-index="2" data-volume="0.95" data-fade-in="0.5" data-fade-out="1.2"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      if (window.gsap) {
+        window.__timelines["main"] = gsap.timeline({ paused: true });
+      }
+    </script>
+  </body>
+</html>

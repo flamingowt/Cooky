@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import Combine
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 public struct DeletedDishItem: Identifiable, Hashable, Codable {
     public let id: String
@@ -220,6 +223,7 @@ public class RecipeDataManager: ObservableObject {
                 self.vipPlanName = savedPlan
             }
         }
+        syncToSharedWidgetContainer()
     }
 
     // MARK: - Guest Mode Factory Reset & Instant Account Restore
@@ -347,11 +351,12 @@ public class RecipeDataManager: ObservableObject {
     
     // MARK: - Avatar Management
     public func setCustomAvatar(data: Data?) {
+        let compressed = data.map { Self.compressedJPEGData(from: $0, maxLongEdge: 400, quality: 0.78) }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            self.customAvatarData = data
+            self.customAvatarData = compressed
         }
-        if let data = data {
-            UserDefaults.standard.set(data, forKey: avatarDataKey)
+        if let compressed {
+            UserDefaults.standard.set(compressed, forKey: avatarDataKey)
         } else {
             UserDefaults.standard.removeObject(forKey: avatarDataKey)
         }
@@ -374,12 +379,64 @@ public class RecipeDataManager: ObservableObject {
         do {
             let data = try JSONEncoder().encode(categories)
             try data.write(to: categoriesFileURL, options: .atomic)
+            syncToSharedWidgetContainer(encodedCategoriesData: data)
             if triggerCloudSync {
                 CookyCloudSyncManager.shared.schedulePush()
+                CookyECSBackupManager.shared.scheduleBackup()
             }
         } catch {
             print("Failed to save categories: \(error)")
         }
+    }
+
+    /// 同步菜谱分类、用户昵称与自定义菜谱封面图至 App Group 共享容器，确保桌面小组件与 App 实时一致
+    public func syncToSharedWidgetContainer(encodedCategoriesData: Data? = nil) {
+        let appGroupId = "group.com.flamingowt.cooky"
+        if let sharedDefaults = UserDefaults(suiteName: appGroupId) {
+            sharedDefaults.set(userNickname, forKey: "cooky_user_nickname")
+        }
+        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
+            return
+        }
+        let targetFile = containerURL.appendingPathComponent("cooky_categories.json")
+        if let data = encodedCategoriesData ?? (try? JSONEncoder().encode(categories)) {
+            try? data.write(to: targetFile, options: .atomic)
+        }
+        // 同步所有自定义菜谱封面图及历史日历打卡照到共享目录，便于小组件加载全部图片
+        if let docsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let sharedImgDir = containerURL.appendingPathComponent("CustomDishImages", isDirectory: true)
+            try? FileManager.default.createDirectory(at: sharedImgDir, withIntermediateDirectories: true)
+            let customNames = Set(categories.flatMap { $0.dishes }.map(\.imageName).filter { $0.hasPrefix("custom_") })
+            for name in customNames {
+                let candidates = name.hasSuffix(".jpg") ? [name] : [name, "\(name).jpg"]
+                for file in candidates {
+                    let src = docsURL.appendingPathComponent(file)
+                    let dst = sharedImgDir.appendingPathComponent(file)
+                    if FileManager.default.fileExists(atPath: src.path), !FileManager.default.fileExists(atPath: dst.path) {
+                        try? FileManager.default.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+            // 同步所有日历打卡照（含 App Group 开启前的历史照片）以及日历记录 JSON
+            let recordsSrc = docsURL.appendingPathComponent("cooky_cooking_records.json")
+            let recordsDst = containerURL.appendingPathComponent("cooky_cooking_records.json")
+            if FileManager.default.fileExists(atPath: recordsSrc.path),
+               let recData = try? Data(contentsOf: recordsSrc) {
+                try? recData.write(to: recordsDst, options: .atomic)
+            }
+            if let docItems = try? FileManager.default.contentsOfDirectory(atPath: docsURL.path) {
+                for file in docItems where file.hasPrefix("calendar_photo_") {
+                    let src = docsURL.appendingPathComponent(file)
+                    let dst = sharedImgDir.appendingPathComponent(file)
+                    if !FileManager.default.fileExists(atPath: dst.path) {
+                        try? FileManager.default.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
     
     public func saveTrash(triggerCloudSync: Bool = true) {
@@ -389,6 +446,7 @@ public class RecipeDataManager: ObservableObject {
             try data.write(to: trashFileURL, options: .atomic)
             if triggerCloudSync {
                 CookyCloudSyncManager.shared.schedulePush()
+                CookyECSBackupManager.shared.scheduleBackup()
             }
         } catch {
             print("Failed to save trash: \(error)")
@@ -558,6 +616,26 @@ public class RecipeDataManager: ObservableObject {
         showToast("已保存「\(updatedDish.name)」")
     }
     
+    // MARK: - Rename Category
+    public func renameCategory(id: String, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = categories.firstIndex(where: { $0.id == id }) else { return }
+        let old = categories[idx]
+        guard old.name != trimmed else { return }
+        categories[idx] = DishCategory(
+            id: old.id,
+            name: trimmed,
+            englishName: old.englishName,
+            subtitle: old.subtitle,
+            updatedTimeAgo: "刚刚",
+            iconName: old.iconName,
+            dishes: old.dishes
+        )
+        saveCategories()
+        showToast("已重命名为「\(trimmed)」")
+    }
+
     // MARK: - Move Dish Across Categories
     public func moveDishToCategory(dishId: String, fromCategoryId: String, toCategoryId: String) {
         guard fromCategoryId != toCategoryId,
@@ -599,23 +677,65 @@ public class RecipeDataManager: ObservableObject {
         showToast("已将「\(movedDish.name)」移至「\(targetCat.name)」")
     }
     
+    /// 统一像素级 JPEG 压缩工具（强制 scale = 1.0，避免 @3x 屏幕渲染导致像素放大 3 倍）
+    public nonisolated static func compressedJPEGData(
+        from image: UIImage,
+        maxLongEdge: CGFloat = 1200,
+        quality: CGFloat = 0.78
+    ) -> Data? {
+        let pixelWidth: CGFloat
+        let pixelHeight: CGFloat
+        if let cg = image.cgImage {
+            switch image.imageOrientation {
+            case .left, .leftMirrored, .right, .rightMirrored:
+                pixelWidth = CGFloat(cg.height)
+                pixelHeight = CGFloat(cg.width)
+            default:
+                pixelWidth = CGFloat(cg.width)
+                pixelHeight = CGFloat(cg.height)
+            }
+        } else {
+            pixelWidth = image.size.width * image.scale
+            pixelHeight = image.size.height * image.scale
+        }
+        guard pixelWidth > 0, pixelHeight > 0 else {
+            return image.jpegData(compressionQuality: quality)
+        }
+        let maxSide = max(pixelWidth, pixelHeight)
+        let ratio = min(1.0, maxLongEdge / maxSide)
+        let targetSize = CGSize(
+            width: max(1, round(pixelWidth * ratio)),
+            height: max(1, round(pixelHeight * ratio))
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return rendered.jpegData(compressionQuality: quality)
+    }
+
+    public nonisolated static func compressedJPEGData(
+        from rawData: Data,
+        maxLongEdge: CGFloat = 1200,
+        quality: CGFloat = 0.78
+    ) -> Data {
+        guard let image = UIImage(data: rawData),
+              let compressed = compressedJPEGData(from: image, maxLongEdge: maxLongEdge, quality: quality),
+              compressed.count < rawData.count else {
+            return rawData
+        }
+        return compressed
+    }
+
     /// 将用户新选的图片压缩落盘到 Documents 目录，返回可供 DishImageLoader 加载的文件名
     public static func saveEditedImage(_ image: UIImage, prefix: String) -> String? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let maxDim: CGFloat = 1600
-        let size = image.size
-        var outputImage = image
-        if max(size.width, size.height) > maxDim, size.width > 0, size.height > 0 {
-            let scale = maxDim / max(size.width, size.height)
-            let newSize = CGSize(width: size.width * scale, height: size.height * scale)
-            let renderer = UIGraphicsImageRenderer(size: newSize)
-            outputImage = renderer.image { _ in
-                image.draw(in: CGRect(origin: .zero, size: newSize))
-            }
-        }
-        guard let data = outputImage.jpegData(compressionQuality: 0.85) else { return nil }
+        guard let data = compressedJPEGData(from: image, maxLongEdge: 1200, quality: 0.78) else { return nil }
         let fileName = "\(prefix)_\(UUID().uuidString.prefix(8)).jpg"
         let fileURL = docs.appendingPathComponent(fileName)
         do {

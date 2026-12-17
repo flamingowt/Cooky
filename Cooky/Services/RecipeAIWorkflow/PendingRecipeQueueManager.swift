@@ -57,7 +57,7 @@ public enum PendingRetryStorage {
         var names: [String] = []
         for (idx, img) in images.enumerated() {
             let name = "retry_img_\(batchId)_\(idx).jpg"
-            if let data = img.jpegData(compressionQuality: 0.85) {
+            if let data = RecipeDataManager.compressedJPEGData(from: img, maxLongEdge: 1280, quality: 0.78) {
                 let url = dir.appendingPathComponent(name)
                 if (try? data.write(to: url)) != nil {
                     names.append(name)
@@ -434,11 +434,12 @@ public final class PendingRecipeQueueManager: ObservableObject {
         ])
         // 1. 保存封面图到本地以供 Dish 显示
         var resolvedImageName = "preset_01_cover"
-        if let data = item.coverImageData,
-           UIImage(data: data) != nil {
+        if let rawCoverData = item.coverImageData,
+           UIImage(data: rawCoverData) != nil {
+            let compressedCover = RecipeDataManager.compressedJPEGData(from: rawCoverData, maxLongEdge: 1200, quality: 0.78)
             let fileName = "custom_dish_\(item.id).jpg"
             if let fileURL = getDocumentsDirectory()?.appendingPathComponent(fileName),
-               (try? data.write(to: fileURL)) != nil {
+               (try? compressedCover.write(to: fileURL)) != nil {
                 resolvedImageName = fileName
             }
         }
@@ -465,10 +466,11 @@ public final class PendingRecipeQueueManager: ObservableObject {
         }
         let customSteps: [DishStepItem] = item.steps.map { step in
             var stepImageName = ""
-            if let stepData = step.stepImageData, UIImage(data: stepData) != nil {
+            if let rawStepData = step.stepImageData, UIImage(data: rawStepData) != nil {
+                let compressedStep = RecipeDataManager.compressedJPEGData(from: rawStepData, maxLongEdge: 1080, quality: 0.75)
                 let fileName = "custom_dish_\(item.id)_step_\(step.number).jpg"
                 if let fileURL = getDocumentsDirectory()?.appendingPathComponent(fileName),
-                   (try? stepData.write(to: fileURL)) != nil {
+                   (try? compressedStep.write(to: fileURL)) != nil {
                     stepImageName = fileName
                 }
             }
@@ -497,7 +499,8 @@ public final class PendingRecipeQueueManager: ObservableObject {
             customChefNotes: item.chefNotes.isEmpty ? nil : item.chefNotes,
             customDifficulty: item.difficulty,
             isAIGenerated: item.isAIGenerated,
-            sourceURL: item.retryPayload?.resolvedSourceURL ?? item.retryPayload?.textInput ?? item.retryPayload?.extraContextText
+            sourceURL: item.retryPayload?.resolvedSourceURL ?? item.retryPayload?.textInput ?? item.retryPayload?.extraContextText,
+            parseTaskId: item.id
         )
         
         // 4. 正式录入 RecipeDataManager

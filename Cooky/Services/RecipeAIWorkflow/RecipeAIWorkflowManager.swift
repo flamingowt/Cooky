@@ -1223,7 +1223,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
             generator.appliesPreferredTrackTransform = true
             generator.requestedTimeToleranceBefore = CMTime(seconds: 0.15, preferredTimescale: 600)
             generator.requestedTimeToleranceAfter = CMTime(seconds: 0.15, preferredTimescale: 600)
-            generator.maximumSize = CGSize(width: 1280, height: 1280)
+            generator.maximumSize = CGSize(width: 1200, height: 1200)
             
             func extractVideoFrame(spec: String?, fallbackSec: Double?) -> Data? {
                 return autoreleasepool {
@@ -1242,7 +1242,7 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                     guard let cgImg = try? generator.copyCGImage(at: time, actualTime: nil) else {
                         return nil
                     }
-                    return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.85)
+                    return UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.78)
                 }
             }
             
@@ -1599,11 +1599,12 @@ public final class RecipeAIWorkflowManager: ObservableObject {
                     height: roi.size.height * CGFloat(cg.height)
                 ).integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
                 if pxRect.width >= 1, pxRect.height >= 1, let cropped = cg.cropping(to: pxRect) {
-                    return UIImage(cgImage: cropped, scale: 1.0, orientation: .up).jpegData(compressionQuality: 0.85)
+                    let croppedImg = UIImage(cgImage: cropped, scale: 1.0, orientation: .up)
+                    return RecipeDataManager.compressedJPEGData(from: croppedImg, maxLongEdge: 1200, quality: 0.78)
                 }
             }
         }
-        return target.jpegData(compressionQuality: 0.85)
+        return RecipeDataManager.compressedJPEGData(from: target, maxLongEdge: 1200, quality: 0.78)
     }
     
     /// 严格提取文本中第一个有效网页 URL（仅允许 http/https 且包含合法域名，排除 mailto、纯文本或畸形地址）

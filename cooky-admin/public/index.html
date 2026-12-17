@@ -1147,7 +1147,52 @@
 
           <!-- Subtab 1: App Overview -->
           <div id="apptab-overview">
+            <!-- 北极星指标横幅 -->
+            <div id="northStarBanner" class="card" style="margin-bottom:16px;background:linear-gradient(135deg,#fffaf5 0%,#f5f7ff 100%);border:1px solid rgba(79,70,229,0.16)"></div>
+
+            <!-- 核心 KPI（带样本量 n<30 自动置灰标注） -->
             <div id="appKpiGrid" class="grid-4"></div>
+
+            <!-- 核心 8 步转化漏斗 -->
+            <div id="coreFunnelCard" class="card" style="margin-bottom:20px">
+              <div class="section-title">
+                <span>核心转化漏斗（按独立设备 · 自动标红最大流失环节）</span>
+                <span style="font-size:12px;color:var(--muted)">启动 → 导入/授权 → 提交 → 解析开始 → 解析成功 → 确认入库 → 下厨打卡 → 二次入库</span>
+              </div>
+              <div id="coreFunnelWrap"></div>
+            </div>
+
+            <!-- 留存结构：N日留存曲线 + Aha 分群验证 -->
+            <div class="grid-2" style="margin-bottom:20px">
+              <div class="card">
+                <div class="section-title">
+                  <span>N 日留存曲线（D1 / D3 / D7 / D14 / D30）</span>
+                  <span style="font-size:12px;color:var(--muted)">分母 &lt; 30 自动标注样本不足</span>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>留存周期</th><th>留存率</th><th>回访 / 样本基数</th><th>可信度</th></tr></thead>
+                    <tbody id="retentionCurveBody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="card">
+                <div class="section-title">
+                  <span>Aha 假设验证：是否完成「首次入库」分群留存对比</span>
+                </div>
+                <div id="ahaRetentionCompareWrap"></div>
+              </div>
+            </div>
+
+            <!-- 参与度分布（中位数 P50 / P90 + 浏览去重 + 活跃天数分布） -->
+            <div class="card" style="margin-bottom:20px">
+              <div class="section-title">
+                <span>参与度分布（先看中位数 P50 判断常态，再看 P90 与均值）</span>
+                <span id="dishViewDedupNote" style="font-size:12px;color:var(--muted)">菜谱浏览已按「同会话+同菜谱」去重</span>
+              </div>
+              <div id="engagementDistWrap" class="grid-3"></div>
+            </div>
+
             <div class="card" style="margin-bottom:20px">
               <div class="section-title">
                 <span id="appChartTitle">应用每日指标趋势（实时）</span>
@@ -1178,8 +1223,41 @@
             </div>
           </div>
 
-          <!-- Subtab 2: Pages & Commercialization -->
+          <!-- Subtab 2: Pages & Commercialization + Cost Economics -->
           <div id="apptab-behavior" class="hidden">
+            <!-- 商业化收入 KPI -->
+            <div id="commKpiGrid" class="grid-4" style="margin-bottom:16px"></div>
+
+            <!-- 商业化漏斗 + 套餐分布 -->
+            <div class="grid-2" style="margin-bottom:20px">
+              <div class="card">
+                <div class="section-title">
+                  <span>商业化转化漏斗（订阅页 → 支付成功）</span>
+                  <span style="font-size:11.5px;color:var(--muted)">口径：vip_exposure 为进入会员页曝光</span>
+                </div>
+                <div id="commFunnelWrap"></div>
+              </div>
+              <div class="card">
+                <div class="section-title">套餐分布与支付状态</div>
+                <div id="commPackageWrap"></div>
+              </div>
+            </div>
+
+            <!-- AI 成本与毛利率看板 -->
+            <div class="card" style="margin-bottom:20px">
+              <div class="section-title">
+                <span>AI 算力成本与毛利核算（单人创业止损看板）</span>
+                <span style="font-size:12px;color:var(--muted)">毛利率 = (收入 − AI 变动成本) / 收入</span>
+              </div>
+              <div id="costKpiGrid" class="grid-4" style="margin-bottom:14px"></div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>模型名称</th><th>调用次数</th><th>输入 Tokens</th><th>输出 Tokens</th><th>总 Tokens</th><th>预估成本 (¥)</th></tr></thead>
+                  <tbody id="costByModelBody"></tbody>
+                </table>
+              </div>
+            </div>
+
             <div class="grid-2">
               <div class="card">
                 <div class="section-title">页面曝光与有效停留时长（已剔除 &lt;300ms 误触）</div>
@@ -1249,19 +1327,26 @@
 
           <!-- Cooky Subtab 4: AI Parsing Quality -->
           <div id="apptab-cooky-ai" class="hidden">
-            <div class="grid-2">
+            <!-- 成功 vs 失败 P50/P95 分位耗时 + 接口错误率 -->
+            <div id="aiLatencySplitGrid" class="grid-4" style="margin-bottom:16px"></div>
+
+            <div class="grid-2" style="margin-bottom:16px">
+              <div class="card">
+                <div class="section-title">解析失败原因分布</div>
+                <div id="aiFailReasonBars"></div>
+              </div>
               <div class="card">
                 <div class="section-title">导入来源分布（import_click）</div>
                 <div id="importSourceBars"></div>
               </div>
-              <div class="card">
-                <div class="section-title">分享链接平台域名分布（脱敏）</div>
-                <div class="table-wrap">
-                  <table>
-                    <thead><tr><th>平台域名</th><th>解析次数</th><th>成功率</th><th>平均耗时</th></tr></thead>
-                    <tbody id="linkDomainBody"></tbody>
-                  </table>
-                </div>
+            </div>
+            <div class="card" style="margin-bottom:16px">
+              <div class="section-title">分享链接平台域名分布（脱敏）</div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>平台域名</th><th>解析次数</th><th>成功率</th><th>平均耗时</th></tr></thead>
+                  <tbody id="linkDomainBody"></tbody>
+                </table>
               </div>
             </div>
             <div class="card">
@@ -2006,6 +2091,64 @@
               </div>
             </div>
           </div>
+
+          <!-- Subtab: 用户数据（ECS 轻量备份索引：文件夹名 + 入库食谱 ID + 食谱链接） -->
+          <div id="apptab-cooky-user-data" class="hidden">
+            <div class="grid-3" style="margin-bottom:16px">
+              <div class="card">
+                <div class="kpi-label">已备份用户数</div>
+                <div id="udKpiUsers" class="kpi-val">-</div>
+                <div class="kpi-sub">仅存文件夹名与食谱索引（不含图片）</div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">总文件夹数</div>
+                <div id="udKpiFolders" class="kpi-val">-</div>
+                <div class="kpi-sub">跨用户汇总的分类文件夹数</div>
+              </div>
+              <div class="card">
+                <div class="kpi-label">总备份食谱索引</div>
+                <div id="udKpiRecipes" class="kpi-val">-</div>
+                <div class="kpi-sub">iCloud 满或数据丢失时可云端查库还原</div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom:16px">
+              <div class="section-title" style="flex-wrap:wrap;gap:10px">
+                <span>用户备份清单</span>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <input id="udSearchInput" style="width:260px;height:34px" placeholder="搜索用户 ID、昵称、文件夹、食谱 ID 或链接..." onkeydown="if(event.key==='Enter') loadUserBackups()" />
+                  <button class="secondary sm" onclick="loadUserBackups()">搜索</button>
+                  <button class="secondary sm" onclick="runRefreshBtn(this, loadUserBackups)">刷新</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>用户标识 (user_key)</th>
+                      <th>昵称</th>
+                      <th>文件夹数</th>
+                      <th>备份食谱数</th>
+                      <th>最近备份时间 (UTC)</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="udUsersTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="udDetailCard" class="card hidden">
+              <div class="section-title" style="flex-wrap:wrap;gap:10px">
+                <div>
+                  <span id="udDetailTitle">用户备份详情</span>
+                  <span id="udDetailMatchBadge" class="badge green" style="margin-left:8px">-</span>
+                </div>
+                <button class="secondary sm" onclick="document.getElementById('udDetailCard').classList.add('hidden')">收起详情</button>
+              </div>
+              <div id="udDetailFoldersWrap"></div>
+            </div>
+          </div>
         </section>
       </main>
     </div>
@@ -2394,6 +2537,16 @@
         });
 
         groups.push({
+          key: "user-data",
+          icon: ICONS.table,
+          label: "用户数据",
+          badge: 0,
+          items: [
+            { id: "cooky-user-data", icon: ICONS.table, label: "用户数据" },
+          ],
+        });
+
+        groups.push({
           key: "feedback",
           icon: ICONS.feedback,
           label: "用户反馈",
@@ -2501,6 +2654,7 @@
         "cooky-ai": "AI 解析质量",
         "cooky-cache": "AI 内容与缓存库",
         "cooky-push": "推送效果分析",
+        "cooky-user-data": "用户数据",
         "cooky-feedbacks": "用户反馈",
         "cooky-configs": "Prompt 与配置",
         "cooky-llm-accounts": "大模型账号管理",
@@ -2528,6 +2682,7 @@
       else if (tabId === "cooky-monitor") return loadAppMonitor();
       else if (tabId === "cooky-cache") return Promise.all([loadRecipeCache(), loadLlmLogs()]);
       else if (tabId === "cooky-push") return loadPushAnalytics();
+      else if (tabId === "cooky-user-data") return loadUserBackups();
       else if (tabId === "cooky-feedbacks") return loadFeedbacks();
       else if (tabId === "events") return loadAppRecentEvents();
       else if (tabId === "cooky-configs") return loadConfigs();
@@ -3727,26 +3882,231 @@
 
       const d1 = data.d1RetentionRate != null ? `${data.d1RetentionRate}%` : "-";
       const d7 = data.d7RetentionRate != null ? `${data.d7RetentionRate}%` : "-";
-      const avgSessSec = Math.round((data.avgSessionDurationMs || 0) / 1000);
+      const ns = data.northStar || {};
+      const eng = data.engagementDistribution || {};
+      const aiq = data.aiQuality || {};
+      const comm = data.commercialization || {};
+      const cost = data.costEconomics || {};
+      const fmtSec = (ms) => (ms > 0 ? `${(ms / 1000).toFixed(1)}s` : "-");
+      const sampleBadge = (n) =>
+        n < 30
+          ? `<span class="badge amber" style="margin-left:6px;font-size:10.5px" title="样本量小于 30，比率仅供参考">样本不足 n=${n}</span>`
+          : `<span class="badge green" style="margin-left:6px;font-size:10.5px">n=${n}</span>`;
 
+      // 1. 北极星指标横幅
+      const nsBanner = document.getElementById("northStarBanner");
+      if (nsBanner) {
+        const resRateText = ns.resurrectionRate != null ? `${ns.resurrectionRate}%` : "-";
+        nsBanner.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--primary);letter-spacing:0.04em;margin-bottom:4px">★ 北极星指标 · NORTH STAR</div>
+              <div style="display:flex;align-items:baseline;gap:24px;flex-wrap:wrap">
+                <div><span style="font-size:28px;font-weight:800;color:#111827">${ns.weeklyCheckins ?? 0}</span> <span style="font-size:13px;color:var(--muted)">周下厨打卡（${ns.weeklyActiveCookers ?? 0} 人）</span></div>
+                <div><span style="font-size:28px;font-weight:800;color:#c2582a">${ns.weeklyCommits ?? 0}</span> <span style="font-size:13px;color:var(--muted)">周成功入库菜谱</span></div>
+              </div>
+            </div>
+            <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px">
+              <div><div style="color:var(--muted)">DAU / MAU 粘性</div><div style="font-weight:700;margin-top:2px">${data.todayDAU ?? 0} / ${ns.mau30 ?? 0} (${ns.dauMauRatio ?? 0}%)${sampleBadge(ns.mau30 ?? 0)}</div></div>
+              <div><div style="color:var(--muted)">今日新 / 回访设备</div><div style="font-weight:700;margin-top:2px">新 ${ns.todayNewDevices ?? 0} · 回访 ${ns.todayReturningDevices ?? 0}</div></div>
+              <div><div style="color:var(--muted)">7日流失复活率</div><div style="font-weight:700;margin-top:2px">${resRateText} (${ns.resurrectedCount ?? 0}/${ns.resurrectionBase ?? 0})${sampleBadge(ns.resurrectionBase ?? 0)}</div></div>
+            </div>
+          </div>`;
+      }
+
+      // 2. KPI 卡片（所有比率自动校验 n < 30 置灰并标注样本不足）
       const kpis = [
-        { label: "今日 DAU / 周期活跃", val: `${data.todayDAU ?? 0} / ${data.activeDevices ?? 0}`, sub: `累计设备 ${data.totalDevices ?? 0} 台` },
-        { label: "次日 / 7日留存率", val: `${d1} / ${d7}`, sub: `启动 ${data.appOpens ?? 0} 次 · 人均 ${data.avgOpensPerUser ?? 0} 次 · 会话 ${avgSessSec}s` },
-        { label: "VIP 曝光 / 点击", val: `${data.vipExposureCount ?? 0} / ${data.vipClickCount ?? 0}`, sub: `VIP 点击率 ${data.vipCtr ?? 0}%` },
-        { label: "周期上报事件总量", val: `${data.totalEvents ?? 0}`, sub: `appId: ${CURRENT_APP_ID}` },
+        { label: "今日 DAU / 周期活跃", val: `${data.todayDAU ?? 0} / ${data.activeDevices ?? 0}`, sub: `累计设备 ${data.totalDevices ?? 0} 台 · 30日 MAU ${ns.mau30 ?? 0}`, sample: null },
+        { label: "次日 / 7日留存率", val: `${d1} / ${d7}`, sub: `次日基数 ${data.d1SampleBase ?? 0} · 会话 P50 ${fmtSec(eng.sessionP50Ms)}`, sample: data.d1SampleBase ?? 0 },
+        { label: "订阅页曝光 / 点击", val: `${data.vipExposureCount ?? 0} / ${data.vipClickCount ?? 0}`, sub: `点击率 ${data.vipCtr ?? 0}% · 付费 ${comm.payingUsers ?? 0} 人`, sample: data.vipExposureCount ?? 0 },
+        { label: "周期上报事件总量", val: `${data.totalEvents ?? 0}`, sub: `启动 ${data.appOpens ?? 0} 次 · appId: ${CURRENT_APP_ID}`, sample: null },
       ];
       if (isCooky) {
         kpis.push(
-          { label: "Aha 首次入库转化率", val: `${data.ahaCommitRate ?? 0}%`, sub: `首次入库平均耗时 ${data.avgTimeToFirstCommitSec ?? 0} 秒` },
-          { label: "AI 解析成功率", val: data.parseTotal ? `${data.parseSuccessRate}%` : "-", sub: `总解析 ${data.parseTotal} 次 · 平均 ${data.avgParseMs} ms` },
-          { label: "入库转化率", val: data.parseSuccess ? `${data.commitConversionRate}%` : "-", sub: `入库 ${data.commitCount ?? 0} 道 · 失败/拦截 ${Math.max(0, (data.parseTotal || 0) - (data.parseSuccess || 0))} 次` },
-          { label: "下厨打卡 / 菜谱浏览", val: `${data.cookCheckinCount ?? 0} / ${data.dishViewCount ?? 0}`, sub: `小组件 ${data.widgetOpenCount ?? 0} 次 · 分享 ${data.shareCount ?? 0} 次` }
+          { label: "Aha 首次入库率", val: `${data.ahaCommitRate ?? 0}%`, sub: `首次入库均值 ${data.avgTimeToFirstCommitSec ?? 0}s`, sample: data.ahaSampleBase ?? 0 },
+          { label: "AI 解析成功率", val: data.parseTotal ? `${data.parseSuccessRate}%` : "-", sub: `成功 P50 ${fmtSec(aiq.successP50Ms)} · P95 ${fmtSec(aiq.successP95Ms)}`, sample: data.parseTotal ?? 0 },
+          { label: "入库转化率", val: data.parseSuccess ? `${data.commitConversionRate}%` : "-", sub: `入库 ${data.commitCount ?? 0} 道 · 失败 ${aiq.failCount ?? 0} 次`, sample: data.parseSuccess ?? 0 },
+          { label: "去重浏览 / 下厨打卡", val: `${eng.dishViewDedupCount ?? 0} / ${data.cookCheckinCount ?? 0}`, sub: `原始浏览 ${eng.dishViewRawCount ?? 0} · 小组件 ${data.widgetOpenCount ?? 0} · 分享 ${data.shareCount ?? 0}`, sample: null }
         );
       }
 
       document.getElementById("appKpiGrid").innerHTML = kpis
-        .map((k) => `<div class="card"><div class="kpi-label">${k.label}</div><div class="kpi-val">${k.val}</div><div class="kpi-sub">${k.sub}</div></div>`)
+        .map((k) => {
+          const isLow = k.sample !== null && k.sample < 30;
+          const cardStyle = isLow ? "opacity:0.72;background:#fafafa;border-style:dashed" : "";
+          const badge = k.sample !== null && k.sample < 30 ? `<span class="badge amber" style="font-size:10px;margin-left:4px">样本不足 n=${k.sample}</span>` : "";
+          return `<div class="card" style="${cardStyle}"><div class="kpi-label">${k.label}${badge}</div><div class="kpi-val">${k.val}</div><div class="kpi-sub">${k.sub}</div></div>`;
+        })
         .join("");
+
+      // 3. 核心 8 步转化漏斗
+      const funnelWrap = document.getElementById("coreFunnelWrap");
+      if (funnelWrap) {
+        const steps = data.conversionFunnel || [];
+        const maxU = Math.max(1, ...steps.map((s) => s.users || 0));
+        funnelWrap.innerHTML = steps
+          .map((s, idx) => {
+            const pct = Math.max(4, Math.round(((s.users || 0) / maxU) * 100));
+            const barColor = s.isMaxDropoff ? "#dc2626" : "#4f46e5";
+            const dropTag = s.isMaxDropoff
+              ? `<span class="badge red" style="margin-left:6px">最大流失环节</span>`
+              : "";
+            const stepText = idx === 0 ? "基准 100%" : (s.stepRate != null ? `步转化 ${s.stepRate}%` : "-");
+            const overallText = s.overallRate != null ? `总转化 ${s.overallRate}%` : "-";
+            const lowTag = idx > 0 && (s.prevUsers || 0) < 30 ? ` <span style="color:#b45309;font-size:11px">(n=${s.prevUsers})</span>` : "";
+            return `
+              <div style="display:grid;grid-template-columns:150px 1fr 220px;align-items:center;gap:12px;margin-bottom:10px">
+                <div style="font-size:13px;font-weight:600">${idx + 1}. ${esc(s.label)}</div>
+                <div style="background:#f1f5f9;border-radius:8px;height:24px;overflow:hidden;position:relative">
+                  <div style="width:${pct}%;height:100%;background:${barColor};border-radius:8px;transition:width .3s"></div>
+                  <span style="position:absolute;left:10px;top:3px;font-size:12px;font-weight:700;color:${pct > 18 ? "#fff" : "#111827"}">${s.users} 人</span>
+                </div>
+                <div style="font-size:12px;color:var(--muted);text-align:right">${stepText} · ${overallText}${lowTag}${dropTag}</div>
+              </div>`;
+          })
+          .join("");
+      }
+
+      // 4. 留存曲线 + Aha 分群留存对比
+      const retBody = document.getElementById("retentionCurveBody");
+      const retStruct = data.retentionStructure || {};
+      if (retBody) {
+        retBody.innerHTML = (retStruct.curve || [])
+          .map((r) => {
+            const rateStr = r.rate != null ? `${r.rate}%` : "-";
+            const low = r.base < 30;
+            return `<tr style="${low ? "opacity:0.72" : ""}">
+              <td><strong>D${r.day} 留存</strong></td>
+              <td style="font-weight:700">${rateStr}</td>
+              <td>${r.hit} / ${r.base}</td>
+              <td>${low ? `<span class="badge amber">样本不足 (n=${r.base})</span>` : `<span class="badge green">可信 (n=${r.base})</span>`}</td>
+            </tr>`;
+          })
+          .join("");
+      }
+      const ahaWrap = document.getElementById("ahaRetentionCompareWrap");
+      if (ahaWrap && retStruct.ahaComparison) {
+        const cm = retStruct.ahaComparison.committed;
+        const uc = retStruct.ahaComparison.uncommitted;
+        const fmtR = (obj) => (obj && obj.rate != null ? `${obj.rate}% (${obj.hit}/${obj.base})` : `- (0/${obj?.base ?? 0})`);
+        ahaWrap.innerHTML = `
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>用户分群</th><th>设备数</th><th>D1 留存</th><th>D3 留存</th><th>D7 留存</th></tr></thead>
+              <tbody>
+                <tr><td><span class="badge green">已完成首次入库 (Aha)</span></td><td><strong>${cm.users}</strong></td><td>${fmtR(cm.d1)}</td><td>${fmtR(cm.d3)}</td><td>${fmtR(cm.d7)}</td></tr>
+                <tr><td><span class="badge">未完成入库</span></td><td><strong>${uc.users}</strong></td><td>${fmtR(uc.d1)}</td><td>${fmtR(uc.d3)}</td><td>${fmtR(uc.d7)}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-top:10px">验证逻辑：若「已入库」分群的 D1/D7 留存显著高于「未入库」分群，则证明「成功入库」是有效的 Aha Moment。</div>`;
+      }
+
+      // 5. 参与度分布（P50 / P90 + 去重浏览 + 活跃天数分布）
+      const engWrap = document.getElementById("engagementDistWrap");
+      if (engWrap) {
+        const b = eng.activeDaysBuckets || {};
+        engWrap.innerHTML = `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
+            <div style="font-size:12px;color:var(--muted)">会话时长分布 (n=${eng.sessionSampleSize ?? 0})</div>
+            <div style="font-size:20px;font-weight:800;margin-top:6px">P50: ${fmtSec(eng.sessionP50Ms)} · P90: ${fmtSec(eng.sessionP90Ms)}</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px">均值 ${fmtSec(eng.sessionAvgMs)}（易受重度用户拉高）</div>
+          </div>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
+            <div style="font-size:12px;color:var(--muted)">去重菜谱浏览分布 (${eng.dishViewUsers ?? 0} 人)</div>
+            <div style="font-size:20px;font-weight:800;margin-top:6px">P50: ${eng.dishViewPerUserP50 ?? 0} · P90: ${eng.dishViewPerUserP90 ?? 0}</div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px">人均 ${eng.dishViewPerUserMean ?? 0} 道 · 单会话深度 ${eng.avgViewsPerSession ?? 0} 道</div>
+          </div>
+          <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
+            <div style="font-size:12px;color:var(--muted)">周期内活跃天数分布</div>
+            <div style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap;font-size:12.5px">
+              <span class="badge">1天: ${b.d1 ?? 0}人</span>
+              <span class="badge indigo">2-3天: ${b.d2_3 ?? 0}人</span>
+              <span class="badge amber">4-6天: ${b.d4_6 ?? 0}人</span>
+              <span class="badge green">7天+: ${b.d7plus ?? 0}人</span>
+            </div>
+          </div>`;
+      }
+
+      // 6. 商业化 5 步漏斗 + 收入指标 + AI 成本与毛利
+      const commKpi = document.getElementById("commKpiGrid");
+      if (commKpi) {
+        commKpi.innerHTML = [
+          { label: "MRR (预估月经常性收入)", val: `¥${comm.mrrCny ?? 0}`, sub: `周期实收 ¥${comm.totalRevenueCny ?? 0}` },
+          { label: "付费用户 / 付费转化率", val: `${comm.payingUsers ?? 0} 人 / ${comm.payConversionRate ?? 0}%`, sub: `周期活跃 ${data.activeDevices ?? 0} 人` },
+          { label: "ARPPU (付费人均收入)", val: `¥${comm.arppuCny ?? 0}`, sub: `支付取消 ${comm.cancelCount ?? 0} · 失败 ${comm.failCount ?? 0}` },
+          { label: "毛利率 (收入-AI成本)", val: cost.grossMarginPct != null ? `${cost.grossMarginPct}%` : "暂无收入", sub: `AI 成本 ¥${cost.totalAiCostCny ?? 0} · 毛利 ¥${cost.grossProfitCny ?? 0}` },
+        ]
+          .map((c) => `<div class="card"><div class="kpi-label">${c.label}</div><div class="kpi-val">${c.val}</div><div class="kpi-sub">${c.sub}</div></div>`)
+          .join("");
+      }
+      const commFunnel = document.getElementById("commFunnelWrap");
+      if (commFunnel) {
+        const cSteps = comm.funnel || [];
+        const cMax = Math.max(1, ...cSteps.map((s) => s.users || 0));
+        commFunnel.innerHTML = cSteps
+          .map((s, idx) => {
+            const pct = Math.max(5, Math.round(((s.users || 0) / cMax) * 100));
+            return `
+              <div style="margin-bottom:10px">
+                <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px">
+                  <strong>${idx + 1}. ${esc(s.label)}</strong>
+                  <span>${s.users} 人 (${s.count} 次) · 步转化 ${s.stepRate != null ? s.stepRate + "%" : "-"}</span>
+                </div>
+                <div style="background:#f1f5f9;height:14px;border-radius:7px;overflow:hidden">
+                  <div style="width:${pct}%;height:100%;background:#c2582a;border-radius:7px"></div>
+                </div>
+              </div>`;
+          })
+          .join("");
+      }
+      const commPkg = document.getElementById("commPackageWrap");
+      if (commPkg) {
+        const pkgs = comm.packageBreakdown || [];
+        commPkg.innerHTML = pkgs.length
+          ? pkgs.map((p) => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span>${esc(p.plan)}</span><strong>${p.count} 单</strong></div>`).join("")
+          : `<div style="padding:24px;text-align:center;color:var(--muted);font-size:13px">暂无支付成功订单（App Store 上线或沙盒下单后自动统计各套餐分布、MRR 与 ARPPU）</div>`;
+      }
+
+      const costKpi = document.getElementById("costKpiGrid");
+      if (costKpi) {
+        costKpi.innerHTML = [
+          { label: "AI Token 总消耗", val: `${(cost.totalTokens ?? 0).toLocaleString()}`, sub: `输入 ${(cost.totalPromptTokens ?? 0).toLocaleString()} · 输出 ${(cost.totalCompletionTokens ?? 0).toLocaleString()}` },
+          { label: "单次解析成本", val: `¥${cost.costPerParseCny ?? 0}`, sub: `累计追踪 ${cost.trackedCalls ?? 0} 次代理调用` },
+          { label: "单次成功入库成本", val: `¥${cost.costPerCommitCny ?? 0}`, sub: `周期 AI 变动成本 ¥${cost.totalAiCostCny ?? 0}` },
+          { label: "基础设施固定成本", val: `¥${cost.periodFixedCostCny ?? 0}`, sub: `按月均 ECS+TOS ¥${cost.fixedMonthlyCostCny ?? 120} 折算` },
+        ]
+          .map((c) => `<div class="card" style="box-shadow:none;background:var(--bg)"><div class="kpi-label">${c.label}</div><div class="kpi-val" style="font-size:20px">${c.val}</div><div class="kpi-sub">${c.sub}</div></div>`)
+          .join("");
+      }
+      const costBody = document.getElementById("costByModelBody");
+      if (costBody) {
+        costBody.innerHTML = (cost.byModel || [])
+          .map((m) => `<tr><td><strong>${esc(m.model_name || "-")}</strong></td><td>${m.calls}</td><td>${(m.prompt_tokens || 0).toLocaleString()}</td><td>${(m.completion_tokens || 0).toLocaleString()}</td><td>${(m.total_tokens || 0).toLocaleString()}</td><td><strong>¥${m.cost_cny}</strong></td></tr>`)
+          .join("") || `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:18px">暂无 Token 明细（新发生的 AI 解析调用会自动记录输入/输出 Token 与估算成本）</td></tr>`;
+      }
+
+      // 7. AI 质量：成功 vs 失败耗时 P50 / P95 + 失败原因分布
+      const aiSplit = document.getElementById("aiLatencySplitGrid");
+      if (aiSplit) {
+        aiSplit.innerHTML = [
+          { label: "成功解析耗时 P50 / P95", val: `${fmtSec(aiq.successP50Ms)} / ${fmtSec(aiq.successP95Ms)}`, sub: `成功 ${aiq.successCount ?? 0} 次 · 均值 ${fmtSec(aiq.successAvgMs)}` },
+          { label: "失败解析耗时 P50 / P95", val: `${fmtSec(aiq.failP50Ms)} / ${fmtSec(aiq.failP95Ms)}`, sub: `失败 ${aiq.failCount ?? 0} 次 · 均值 ${fmtSec(aiq.failAvgMs)}` },
+          { label: "服务端接口错误率", val: `${aiq.apiErrorRate ?? 0}%`, sub: `错误 ${aiq.apiErrorCount ?? 0} / 总样本 ${aiq.apiTotalSamples ?? 0}` },
+          { label: "AI 单次解析成本", val: `¥${cost.costPerParseCny ?? 0}`, sub: `单次入库成本 ¥${cost.costPerCommitCny ?? 0}` },
+        ]
+          .map((c) => `<div class="card"><div class="kpi-label">${c.label}</div><div class="kpi-val">${c.val}</div><div class="kpi-sub">${c.sub}</div></div>`)
+          .join("");
+      }
+      const failBars = document.getElementById("aiFailReasonBars");
+      if (failBars) {
+        const failMap = {};
+        for (const fr of aiq.failReasons || []) {
+          if (fr.count > 0) failMap[fr.label] = fr.count;
+        }
+        if (Object.keys(failMap).length) renderBars("aiFailReasonBars", failMap);
+        else failBars.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);font-size:13px">当前周期暂无失败记录</div>`;
+      }
 
       APP_DAILY_TREND = data.dailyTrend || [];
       renderAppChart();
@@ -5970,6 +6330,137 @@
 
     function cancelHideRecipeHoverPreview() {
       clearTimeout(RECIPE_PREVIEW_HIDE_TIMER);
+    }
+
+    // ============================================================
+    // 用户数据模块（ECS 轻量备份索引：文件夹 + 食谱 ID + 链接）
+    // ============================================================
+    async function loadUserBackups() {
+      const q = (document.getElementById("udSearchInput")?.value || "").trim();
+      const tbody = document.getElementById("udUsersTableBody");
+      if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:24px">加载中...</td></tr>`;
+      try {
+        const res = await api(`/admin/api/user-backups${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+        const stats = res.stats || {};
+        document.getElementById("udKpiUsers").textContent = stats.totalUsers ?? 0;
+        document.getElementById("udKpiFolders").textContent = stats.totalFolders ?? 0;
+        document.getElementById("udKpiRecipes").textContent = stats.totalRecipes ?? 0;
+
+        const users = res.users || [];
+        if (!users.length) {
+          tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:28px">暂无用户备份数据（App 入库或同步后会自动上报文件夹与食谱索引）</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = users
+          .map((u) => {
+            const safeKey = encodeURIComponent(u.user_key);
+            const delBtn = canWriteOps()
+              ? `<button class="danger sm" onclick="deleteUserBackup('${safeKey}')">删除</button>`
+              : "";
+            return `
+              <tr>
+                <td>
+                  <div style="font-family:monospace;font-size:12px;font-weight:600">${esc(u.user_key)}</div>
+                  ${u.device_id ? `<div style="font-size:11px;color:var(--muted)">设备: ${esc(u.device_id)}</div>` : ""}
+                </td>
+                <td>${esc(u.nickname || "未设置")}</td>
+                <td><span class="badge indigo">${u.folder_count || 0}</span></td>
+                <td><span class="badge green">${u.recipe_count || 0}</span></td>
+                <td style="font-size:12px;color:var(--muted)">${esc(u.updated_at || "-")}</td>
+                <td>
+                  <div class="row" style="gap:6px">
+                    <button class="secondary sm" onclick="loadUserBackupDetail('${safeKey}')">查看食谱</button>
+                    ${delBtn}
+                  </div>
+                </td>
+              </tr>`;
+          })
+          .join("");
+      } catch (e) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--danger);padding:24px">加载失败: ${esc(e.message)}</td></tr>`;
+      }
+    }
+
+    async function loadUserBackupDetail(encodedKey) {
+      const card = document.getElementById("udDetailCard");
+      const wrap = document.getElementById("udDetailFoldersWrap");
+      const titleEl = document.getElementById("udDetailTitle");
+      const badgeEl = document.getElementById("udDetailMatchBadge");
+      card.classList.remove("hidden");
+      wrap.innerHTML = `<div style="padding:20px;color:var(--muted)">正在查库校验可还原状态...</div>`;
+      try {
+        const res = await api(`/admin/api/user-backups/${encodedKey}`);
+        const u = res.user || {};
+        titleEl.textContent = `用户「${u.nickname || u.user_key}」的备份目录`;
+        badgeEl.textContent = `库中可还原 ${res.matchedCount || 0} / ${res.totalRecipes || 0} 条`;
+        badgeEl.className = (res.matchedCount || 0) > 0 ? "badge green" : "badge";
+
+        const folders = res.folders || [];
+        if (!folders.length) {
+          wrap.innerHTML = `<div style="padding:20px;color:var(--muted)">该用户当前没有备份的自定义食谱。</div>`;
+          return;
+        }
+        wrap.innerHTML = folders
+          .map((f) => {
+            const rowsHtml = (f.recipes || [])
+              .map((r) => {
+                const statusBadge = r.matched
+                  ? `<span class="badge green" title="${esc(r.matchSource || "")}">库中可还原</span>`
+                  : `<span class="badge">仅存索引</span>`;
+                const urlHtml = r.recipeUrl
+                  ? `<a href="${esc(r.recipeUrl)}" target="_blank" rel="noopener" style="color:var(--primary);word-break:break-all;font-size:12px">${esc(r.recipeUrl)}</a>`
+                  : `<span style="color:var(--muted);font-size:12px">无外链（相册/视频本地导入）</span>`;
+                return `
+                  <tr>
+                    <td style="font-weight:600">${esc(r.dishName || "-")}</td>
+                    <td style="font-family:monospace;font-size:12px">
+                      <div>${esc(r.dishId)}</div>
+                      ${r.taskId ? `<div style="color:var(--muted);font-size:11px">task: ${esc(r.taskId)}</div>` : ""}
+                    </td>
+                    <td>${urlHtml}</td>
+                    <td>${statusBadge}</td>
+                    <td style="font-size:12px;color:var(--muted)">${esc(r.updatedAt || "-")}</td>
+                  </tr>`;
+              })
+              .join("");
+            return `
+              <div style="margin-bottom:16px;border:1px solid var(--border);border-radius:10px;overflow:hidden">
+                <div style="background:var(--bg);padding:10px 14px;font-weight:600;font-size:13.5px;display:flex;justify-content:space-between;align-items:center">
+                  <span>${esc(f.folderIcon || "📁")} ${esc(f.folderName)}</span>
+                  <span class="badge indigo">${(f.recipes || []).length} 道食谱</span>
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th style="width:160px">菜名</th>
+                        <th style="width:210px">食谱 ID / Task ID</th>
+                        <th>入库食谱链接</th>
+                        <th style="width:110px">云端库状态</th>
+                        <th style="width:155px">同步时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                  </table>
+                </div>
+              </div>`;
+          })
+          .join("");
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (e) {
+        wrap.innerHTML = `<div style="padding:20px;color:var(--danger)">加载明细失败: ${esc(e.message)}</div>`;
+      }
+    }
+
+    async function deleteUserBackup(encodedKey) {
+      if (!confirm("确定删除该用户的 ECS 备份索引吗？（不影响用户手机本地与 iCloud 数据）")) return;
+      try {
+        await api(`/admin/api/user-backups/${encodedKey}`, { method: "DELETE" });
+        document.getElementById("udDetailCard")?.classList.add("hidden");
+        loadUserBackups();
+      } catch (e) {
+        alert("删除失败: " + e.message);
+      }
     }
 
     if (TOKEN) showApp();

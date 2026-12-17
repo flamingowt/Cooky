@@ -55,6 +55,26 @@
     li { margin: 6px 0; }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    .legal-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    .legal-nav a {
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      text-decoration: none;
+    }
+    .legal-nav a.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
     .footer {
       margin-top: 28px;
       padding-top: 16px;
@@ -66,6 +86,11 @@
 </head>
 <body>
   <main class="container">
+    <nav class="legal-nav" aria-label="法律与支持导航">
+      <a href="./privacy.html">隐私政策</a>
+      <a href="./terms.html" class="active">用户与会员协议</a>
+      <a href="./support.html">技术支持</a>
+    </nav>
     <h1>Cooky 船长私厨 用户协议与会员服务条款</h1>
     <div class="meta">更新日期：2026 年 11 月 30 日 · 生效日期：2026 年 11 月 30 日</div>
 

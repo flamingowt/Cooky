@@ -13,9 +13,12 @@ public struct CategoryCardView: View {
     public var actionWithFrame: ((CGRect, CGPoint) -> Void)? = nil
     public var onDelete: () -> Void = {}
     public var onLongPress: () -> Void = {}
+    public var onRename: ((String) -> Void)? = nil
     
     @State private var hasLongPressed: Bool = false
     @State private var fanCenter: CGPoint = .zero
+    @State private var editingTitle: String = ""
+    @FocusState private var isTitleFocused: Bool
     
     public init(
         category: DishCategory,
@@ -29,7 +32,8 @@ public struct CategoryCardView: View {
         action: @escaping () -> Void,
         actionWithFrame: ((CGRect, CGPoint) -> Void)? = nil,
         onDelete: @escaping () -> Void = {},
-        onLongPress: @escaping () -> Void = {}
+        onLongPress: @escaping () -> Void = {},
+        onRename: ((String) -> Void)? = nil
     ) {
         self.category = category
         self.animationNamespace = animationNamespace
@@ -43,6 +47,8 @@ public struct CategoryCardView: View {
         self.actionWithFrame = actionWithFrame
         self.onDelete = onDelete
         self.onLongPress = onLongPress
+        self.onRename = onRename
+        self._editingTitle = State(initialValue: category.name)
     }
     
     public var body: some View {
@@ -63,7 +69,7 @@ public struct CategoryCardView: View {
             .buttonStyle(.plain)
         }
         .frame(height: 284)
-        .jiggle(isJiggling: isEditing && !isExpanded && !isDragging, seed: category.id.hashValue)
+        .jiggle(isJiggling: isEditing && !isExpanded && !isDragging && !isTitleFocused, seed: category.id.hashValue)
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
                 .onEnded { _ in
@@ -103,12 +109,33 @@ public struct CategoryCardView: View {
             .padding(.horizontal, 4)
             .opacity(isExpanded ? 0.0 : 1.0)
             
-            // Title
-            Text(category.name)
-                .font(.system(size: 21, weight: .bold, design: .rounded))
-                .foregroundColor(.primary)
-                .padding(.top, 2)
-                .opacity(isExpanded ? 0.0 : 1.0)
+            // Title (编辑态可直接点击唤起光标修改大类名称，无外框保持与常规态一致的极简视觉)
+            if isEditing && !isExpanded && !isDragging {
+                TextField("分类名称", text: $editingTitle)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .foregroundColor(.primary)
+                    .multilineTextAlignment(.center)
+                    .submitLabel(.done)
+                    .focused($isTitleFocused)
+                    .frame(maxWidth: 240)
+                    .padding(.top, 2)
+                    .onSubmit {
+                        commitTitleRename()
+                        isTitleFocused = false
+                    }
+                    .onChange(of: isTitleFocused) { _, focused in
+                        if !focused {
+                            commitTitleRename()
+                        }
+                    }
+            } else {
+                Text(category.name)
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .foregroundColor(.primary)
+                    .padding(.top, 2)
+                    .opacity(isExpanded ? 0.0 : 1.0)
+            }
             
             // Fanned Card Covers with live source anchors
             FannedDeckView(
@@ -158,6 +185,33 @@ public struct CategoryCardView: View {
             .allowsHitTesting(isEditing && !isExpanded)
             .animation(.spring(response: 0.32, dampingFraction: 0.8), value: isEditing)
             .zIndex(60)
+        }
+        .onAppear {
+            editingTitle = category.name
+        }
+        .onChange(of: category.name) { _, newName in
+            if !isTitleFocused {
+                editingTitle = newName
+            }
+        }
+        .onChange(of: isEditing) { _, nowEditing in
+            if nowEditing {
+                editingTitle = category.name
+            } else {
+                commitTitleRename()
+                isTitleFocused = false
+            }
+        }
+    }
+
+    private func commitTitleRename() {
+        let trimmed = editingTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            editingTitle = category.name
+            return
+        }
+        if trimmed != category.name {
+            onRename?(trimmed)
         }
     }
 }

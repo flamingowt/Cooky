@@ -323,6 +323,24 @@ public final class CookyStoreKitManager: ObservableObject {
         lastStoreMessage = nil
         defer { purchasingProductID = nil }
 
+        let priceCNY = NSDecimalNumber(decimal: product.price).doubleValue
+        let billingCycle: String = {
+            switch productID {
+            case .monthly: return "monthly"
+            case .annual: return "annual"
+            case .lifetime: return "lifetime"
+            default: return "topup"
+            }
+        }()
+        let baseProps: [String: Any] = [
+            "plan_id": productID.rawValue,
+            "plan_title": productID.displayTitle,
+            "price_cny": priceCNY,
+            "billing_cycle": billingCycle,
+            "is_consumable": productID.isConsumablePack
+        ]
+        AnalyticsManager.shared.track(eventName: "vip_purchase_start", properties: baseProps)
+
         do {
             let result = try await product.purchase()
             switch result {
@@ -331,8 +349,12 @@ public final class CookyStoreKitManager: ObservableObject {
                 // 先 finish 再同步权益，确保 StoreKit 2 沙盒中 Transaction.latest / currentEntitlements 立即落盘可见
                 await transaction.finish()
                 await handleVerifiedTransaction(transaction, requestedProductID: productID, showUserFeedback: true)
+                var okProps = baseProps
+                okProps["status"] = "success"
+                AnalyticsManager.shared.track(eventName: "vip_purchase_success", properties: okProps)
                 return true
             case .userCancelled:
+                AnalyticsManager.shared.track(eventName: "vip_purchase_cancel", properties: baseProps)
                 return false
             case .pending:
                 RecipeDataManager.shared.showToast("支付等待确认中，完成后将自动生效")
@@ -342,6 +364,9 @@ public final class CookyStoreKitManager: ObservableObject {
             }
         } catch {
             lastStoreMessage = error.localizedDescription
+            var failProps = baseProps
+            failProps["error"] = error.localizedDescription
+            AnalyticsManager.shared.track(eventName: "vip_purchase_fail", properties: failProps)
             RecipeDataManager.shared.showToast("购买失败：\(error.localizedDescription)")
             return false
         }

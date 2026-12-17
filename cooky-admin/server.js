@@ -1270,6 +1270,419 @@ app.get("/admin/api/analytics/overview", requireAdmin, (req, res) => {
     };
   });
 
+  // ============================================================
+  // Enhanced Analytics v2: North Star, 8-Step Funnel, N-Day & Aha Retention,
+  // Engagement Percentiles, AI P50/P95 & Fail Reasons, 5-Step Commercialization, Cost & Margin
+  // ============================================================
+  const calcPercentile = (arr, p) => {
+    if (!arr.length) return 0;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return Math.round(sorted[idx]);
+  };
+
+  // 1. North Star + DAU/MAU + New vs Returning + Resurrection
+  const weeklyCheckins = db
+    .prepare(`SELECT COUNT(*) AS c FROM analytics_events WHERE event_name = 'cook_checkin' AND created_at >= datetime('now', '-7 days')${appWhere}`)
+    .get(...appParams).c;
+  const weeklyCommits = db
+    .prepare(`SELECT COUNT(*) AS c FROM analytics_events WHERE event_name = 'pending_commit' AND created_at >= datetime('now', '-7 days')${appWhere}`)
+    .get(...appParams).c;
+  const weeklyActiveCookers = db
+    .prepare(`SELECT COUNT(DISTINCT device_id) AS c FROM analytics_events WHERE event_name = 'cook_checkin' AND device_id != '' AND created_at >= datetime('now', '-7 days')${appWhere}`)
+    .get(...appParams).c;
+  const mau30 = db
+    .prepare(`SELECT COUNT(DISTINCT device_id) AS c FROM analytics_events WHERE device_id != '' AND created_at >= datetime('now', '-30 days')${appWhere}`)
+    .get(...appParams).c;
+
+  const firstDayMap = new Map(firstDays.map((r) => [r.device_id, r.first_day]));
+  const todayDeviceRows = db
+    .prepare(`SELECT DISTINCT device_id FROM analytics_events WHERE device_id != '' AND substr(created_at, 1, 10) = date('now')${appWhere}`)
+    .all(...appParams);
+  let todayNewDevices = 0;
+  let todayReturningDevices = 0;
+  for (const r of todayDeviceRows) {
+    if (firstDayMap.get(r.device_id) === todayIso) todayNewDevices++;
+    else todayReturningDevices++;
+  }
+
+  // Resurrection: devices active before (now - days - 7), inactive in the 7 days before window, and active again in window
+  const windowStartIso = addDays(todayIso, -days);
+  const gapStartIso = addDays(windowStartIso, -7);
+  const allDeviceDaysRows = db
+    .prepare(`SELECT device_id, substr(created_at, 1, 10) AS day FROM analytics_events WHERE device_id != ''${appWhere} GROUP BY device_id, day`)
+    .all(...appParams);
+  const deviceDaysMap = new Map();
+  for (const r of allDeviceDaysRows) {
+    if (!deviceDaysMap.has(r.device_id)) deviceDaysMap.set(r.device_id, []);
+    deviceDaysMap.get(r.device_id).push(r.day);
+  }
+  let resurrectionBase = 0;
+  let resurrectedCount = 0;
+  for (const [, dList] of deviceDaysMap.entries()) {
+    const hadOld = dList.some((d) => d < gapStartIso);
+    const hadGap = dList.some((d) => d >= gapStartIso && d < windowStartIso);
+    const activeInWindow = dList.some((d) => d >= windowStartIso);
+    if (hadOld && !hadGap) {
+      resurrectionBase++;
+      if (activeInWindow) resurrectedCount++;
+    }
+  }
+
+  // 2. 8-Step Core Conversion Funnel (Distinct devices in window)
+  const distinctDevicesByEvent = (eventNames) => {
+    const ph = eventNames.map(() => "?").join(",");
+    return new Set(
+      db
+        .prepare(`SELECT DISTINCT device_id FROM analytics_events WHERE device_id != '' AND event_name IN (${ph}) AND created_at >= datetime('now', ?)${appWhere}`)
+        .all(...eventNames, sinceExpr, ...appParams)
+        .map((r) => r.device_id)
+    );
+  };
+  const funnelOpenSet = distinctDevicesByEvent(["app_open"]);
+  const funnelEntrySet = distinctDevicesByEvent(["import_click", "media_permission_result", "import_submit"]);
+  const funnelSubmitSet = distinctDevicesByEvent(["import_submit"]);
+  const funnelParseStartSet = distinctDevicesByEvent(["parse_start"]);
+  const funnelParseSuccessSet = new Set(
+    db
+      .prepare(`SELECT DISTINCT device_id, properties_json FROM analytics_events WHERE device_id != '' AND event_name = 'parse_result' AND created_at >= datetime('now', ?)${appWhere}`)
+      .all(sinceExpr, ...appParams)
+      .filter((r) => {
+        try {
+          const p = JSON.parse(r.properties_json || "{}");
+          return p.status === "success" || p.status === "completed" || p.success === true;
+        } catch {
+          return false;
+        }
+      })
+      .map((r) => r.device_id)
+  );
+  const funnelCommitCounts = db
+    .prepare(`SELECT device_id, COUNT(*) AS c FROM analytics_events WHERE device_id != '' AND event_name = 'pending_commit' AND created_at >= datetime('now', ?)${appWhere} GROUP BY device_id`)
+    .all(sinceExpr, ...appParams);
+  const funnelCommit1Set = new Set(funnelCommitCounts.filter((r) => r.c >= 1).map((r) => r.device_id));
+  const funnelCommit2Set = new Set(funnelCommitCounts.filter((r) => r.c >= 2).map((r) => r.device_id));
+  const funnelCheckinSet = distinctDevicesByEvent(["cook_checkin"]);
+
+  const rawFunnelSteps = [
+    { key: "app_open", label: "启动 App", users: funnelOpenSet.size },
+    { key: "import_entry", label: "点击导入 / 授权", users: funnelEntrySet.size },
+    { key: "import_submit", label: "提交素材", users: funnelSubmitSet.size },
+    { key: "parse_start", label: "AI 解析开始", users: funnelParseStartSet.size },
+    { key: "parse_success", label: "解析成功", users: funnelParseSuccessSet.size },
+    { key: "first_commit", label: "确认入库", users: funnelCommit1Set.size },
+    { key: "first_cook", label: "下厨打卡", users: funnelCheckinSet.size },
+    { key: "second_commit", label: "二次入库", users: funnelCommit2Set.size },
+  ];
+  const baseUsers = rawFunnelSteps[0].users || 0;
+  let maxDropDelta = -1;
+  let maxDropIdx = -1;
+  const conversionFunnel = rawFunnelSteps.map((s, idx) => {
+    const prevUsers = idx === 0 ? s.users : rawFunnelSteps[idx - 1].users;
+    const stepRate = prevUsers > 0 ? Math.min(100, Math.round((s.users / prevUsers) * 1000) / 10) : null;
+    const overallRate = baseUsers > 0 ? Math.min(100, Math.round((s.users / baseUsers) * 1000) / 10) : null;
+    if (idx > 0 && prevUsers > 0) {
+      const dropPct = Math.max(0, 100 - (s.users / prevUsers) * 100);
+      if (dropPct > maxDropDelta) {
+        maxDropDelta = dropPct;
+        maxDropIdx = idx;
+      }
+    }
+    return { ...s, stepRate, overallRate, prevUsers, isMaxDropoff: false };
+  });
+  if (maxDropIdx >= 0 && maxDropDelta > 0) {
+    conversionFunnel[maxDropIdx].isMaxDropoff = true;
+  }
+
+  // 3. N-Day Retention Curve (D1, D3, D7, D14, D30) + Aha Split (Committed vs Uncommitted)
+  const committedAllTimeSet = new Set(
+    db
+      .prepare(`SELECT DISTINCT device_id FROM analytics_events WHERE device_id != '' AND event_name = 'pending_commit'${appWhere}`)
+      .all(...appParams)
+      .map((r) => r.device_id)
+  );
+  const calcRetentionForOffset = (offset, filterFn = null) => {
+    let base = 0;
+    let hit = 0;
+    for (const row of firstDays) {
+      if (filterFn && !filterFn(row.device_id)) continue;
+      const targetDay = addDays(row.first_day, offset);
+      if (targetDay <= todayIso) {
+        base++;
+        if (activeDayPairs.has(`${row.device_id}|${targetDay}`)) hit++;
+      }
+    }
+    return {
+      day: offset,
+      base,
+      hit,
+      rate: base > 0 ? Math.round((hit / base) * 1000) / 10 : null,
+    };
+  };
+  const retentionStructure = {
+    curve: [1, 3, 7, 14, 30].map((d) => calcRetentionForOffset(d)),
+    ahaComparison: {
+      committed: {
+        users: firstDays.filter((r) => committedAllTimeSet.has(r.device_id)).length,
+        d1: calcRetentionForOffset(1, (id) => committedAllTimeSet.has(id)),
+        d3: calcRetentionForOffset(3, (id) => committedAllTimeSet.has(id)),
+        d7: calcRetentionForOffset(7, (id) => committedAllTimeSet.has(id)),
+      },
+      uncommitted: {
+        users: firstDays.filter((r) => !committedAllTimeSet.has(r.device_id)).length,
+        d1: calcRetentionForOffset(1, (id) => !committedAllTimeSet.has(id)),
+        d3: calcRetentionForOffset(3, (id) => !committedAllTimeSet.has(id)),
+        d7: calcRetentionForOffset(7, (id) => !committedAllTimeSet.has(id)),
+      },
+    },
+  };
+
+  // 4. Engagement Distribution (Session P50/P90, Deduplicated Dish Views, Active Days Buckets)
+  const sessionDurRows = db
+    .prepare(`SELECT duration_ms FROM analytics_sessions WHERE duration_ms > 0 AND started_at >= datetime('now', ?)${appWhere}`)
+    .all(sinceExpr, ...appParams)
+    .map((r) => Number(r.duration_ms));
+
+  // Deduplicate dish_view: same (device_id + session_id + dish_id) counts once, or within 5s window
+  const dishViewRawRows = db
+    .prepare(
+      `SELECT device_id, session_id, properties_json, created_at
+       FROM analytics_events
+       WHERE event_name = 'dish_view' AND created_at >= datetime('now', ?)${appWhere}
+       ORDER BY created_at ASC`
+    )
+    .all(sinceExpr, ...appParams);
+  const seenSessionDish = new Set();
+  const lastDeviceDishTs = new Map();
+  const dedupViewsByDevice = new Map();
+  const dedupViewsBySession = new Map();
+  let dishViewDedupCount = 0;
+  for (const r of dishViewRawRows) {
+    let dishId = "unknown";
+    try {
+      const p = JSON.parse(r.properties_json || "{}");
+      dishId = String(p.dish_id || p.dish_name || "unknown");
+    } catch {}
+    const dev = r.device_id || "anon";
+    const sess = r.session_id || "";
+    const ts = Date.parse(r.created_at + "Z") || 0;
+    if (sess) {
+      const sk = `${dev}|${sess}|${dishId}`;
+      if (seenSessionDish.has(sk)) continue;
+      seenSessionDish.add(sk);
+    } else {
+      const dk = `${dev}|${dishId}`;
+      const prevTs = lastDeviceDishTs.get(dk) || 0;
+      if (ts > 0 && prevTs > 0 && ts - prevTs < 5000) continue;
+      lastDeviceDishTs.set(dk, ts);
+    }
+    dishViewDedupCount++;
+    dedupViewsByDevice.set(dev, (dedupViewsByDevice.get(dev) || 0) + 1);
+    if (sess) dedupViewsBySession.set(sess, (dedupViewsBySession.get(sess) || 0) + 1);
+  }
+  const viewsPerDeviceArr = Array.from(dedupViewsByDevice.values());
+  const viewsPerSessionArr = Array.from(dedupViewsBySession.values());
+
+  // Active days buckets in window
+  const activeDaysInWindowRows = db
+    .prepare(
+      `SELECT device_id, COUNT(DISTINCT substr(created_at, 1, 10)) AS active_days
+       FROM analytics_events
+       WHERE device_id != '' AND created_at >= datetime('now', ?)${appWhere}
+       GROUP BY device_id`
+    )
+    .all(sinceExpr, ...appParams);
+  const activeDaysBuckets = { d1: 0, d2_3: 0, d4_6: 0, d7plus: 0 };
+  for (const r of activeDaysInWindowRows) {
+    const n = Number(r.active_days || 0);
+    if (n <= 1) activeDaysBuckets.d1++;
+    else if (n <= 3) activeDaysBuckets.d2_3++;
+    else if (n <= 6) activeDaysBuckets.d4_6++;
+    else activeDaysBuckets.d7plus++;
+  }
+
+  const engagementDistribution = {
+    sessionSampleSize: sessionDurRows.length,
+    sessionAvgMs: Math.round(sessionStats?.avg_dur || 0),
+    sessionP50Ms: calcPercentile(sessionDurRows, 50),
+    sessionP90Ms: calcPercentile(sessionDurRows, 90),
+    dishViewRawCount: dishViewCount,
+    dishViewDedupCount,
+    dishViewUsers: viewsPerDeviceArr.length,
+    dishViewPerUserMean: viewsPerDeviceArr.length > 0 ? Math.round((dishViewDedupCount / viewsPerDeviceArr.length) * 10) / 10 : 0,
+    dishViewPerUserP50: calcPercentile(viewsPerDeviceArr, 50),
+    dishViewPerUserP90: calcPercentile(viewsPerDeviceArr, 90),
+    avgViewsPerSession: viewsPerSessionArr.length > 0 ? Math.round((viewsPerSessionArr.reduce((a, b) => a + b, 0) / viewsPerSessionArr.length) * 10) / 10 : 0,
+    activeDaysBuckets,
+  };
+
+  // 5. AI Quality: Separate Success vs Fail P50/P95 + Failure Reason Breakdown + API Error Rate
+  const successDurs = [];
+  const failDurs = [];
+  const failReasonCounts = {
+    non_food: 0,
+    not_link: 0,
+    link_unreachable: 0,
+    timeout: 0,
+    model_error: 0,
+    other: 0,
+  };
+  for (const r of parseRows) {
+    try {
+      const p = JSON.parse(r.properties_json || "{}");
+      const isOk = p.status === "success" || p.status === "completed" || p.success === true;
+      const d = typeof p.duration_ms === "number" && p.duration_ms > 0 ? p.duration_ms : 0;
+      if (isOk) {
+        if (d > 0) successDurs.push(d);
+      } else {
+        if (d > 0) failDurs.push(d);
+        const err = String(p.error || p.error_reason || p.status || "").toLowerCase();
+        if (err.includes("non_food") || err.includes("nonfood") || err.includes("非美食")) failReasonCounts.non_food++;
+        else if (err.includes("timeout") || err.includes("timed out") || err.includes("超时")) failReasonCounts.timeout++;
+        else if (err.includes("not_link") || err.includes("notlink")) failReasonCounts.not_link++;
+        else if (err.includes("unreachable") || err.includes("link_error") || err.includes("打不开")) failReasonCounts.link_unreachable++;
+        else if (err.includes("http") || err.includes("json") || err.includes("model") || err.includes("429") || err.includes("502")) failReasonCounts.model_error++;
+        else failReasonCounts.other++;
+      }
+    } catch {}
+  }
+  failReasonCounts.non_food += countEvent("parse_non_food");
+  failReasonCounts.not_link += countEvent("parse_not_link");
+  failReasonCounts.link_unreachable += countEvent("parse_link_unreachable");
+
+  const apiPerfRow = db
+    .prepare(
+      `SELECT COUNT(*) AS total, SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS errs
+       FROM monitor_perf_samples
+       WHERE created_at >= datetime('now', ?)${appWhere}`
+    )
+    .get(sinceExpr, ...appParams);
+  const apiTotalSamples = Number(apiPerfRow?.total || 0);
+  const apiErrorCount = Number(apiPerfRow?.errs || 0);
+
+  const aiQuality = {
+    successCount: parseSuccess,
+    failCount: Math.max(0, parseTotal - parseSuccess),
+    successP50Ms: calcPercentile(successDurs, 50),
+    successP95Ms: calcPercentile(successDurs, 95),
+    successAvgMs: successDurs.length ? Math.round(successDurs.reduce((a, b) => a + b, 0) / successDurs.length) : 0,
+    failP50Ms: calcPercentile(failDurs, 50),
+    failP95Ms: calcPercentile(failDurs, 95),
+    failAvgMs: failDurs.length ? Math.round(failDurs.reduce((a, b) => a + b, 0) / failDurs.length) : 0,
+    failReasons: [
+      { key: "non_food", label: "非食物内容", count: failReasonCounts.non_food },
+      { key: "not_link", label: "非有效链接", count: failReasonCounts.not_link },
+      { key: "link_unreachable", label: "链接不可达/打不开", count: failReasonCounts.link_unreachable },
+      { key: "timeout", label: "请求超时", count: failReasonCounts.timeout },
+      { key: "model_error", label: "模型/接口报错", count: failReasonCounts.model_error },
+      { key: "other", label: "其它失败", count: failReasonCounts.other },
+    ],
+    apiTotalSamples,
+    apiErrorCount,
+    apiErrorRate: apiTotalSamples > 0 ? Math.round((apiErrorCount / apiTotalSamples) * 1000) / 10 : 0,
+  };
+
+  // 6. Commercialization 5-Step Funnel + MRR / ARPPU / Package Breakdown
+  const vipExpDevices = distinctDevicesByEvent(["vip_exposure"]).size;
+  const vipClkDevices = distinctDevicesByEvent(["vip_click"]).size;
+  const vipStartDevices = distinctDevicesByEvent(["vip_purchase_start"]).size;
+  const vipSuccessRows = db
+    .prepare(
+      `SELECT device_id, properties_json FROM analytics_events
+       WHERE event_name IN ('vip_purchase_success', 'vip_purchase_result') AND created_at >= datetime('now', ?)${appWhere}`
+    )
+    .all(sinceExpr, ...appParams);
+  const payingDeviceSet = new Set();
+  let totalRevenueCny = 0;
+  let mrrCny = 0;
+  const packageMap = {};
+  for (const r of vipSuccessRows) {
+    try {
+      const p = JSON.parse(r.properties_json || "{}");
+      if (p.status && p.status !== "success" && p.success !== true) continue;
+      if (r.device_id) payingDeviceSet.add(r.device_id);
+      const price = Number(p.price_cny || p.price || 0);
+      if (Number.isFinite(price) && price > 0) {
+        totalRevenueCny += price;
+        const cycle = String(p.billing_cycle || p.plan_id || "").toLowerCase();
+        if (cycle.includes("year") || cycle.includes("annual")) mrrCny += price / 12;
+        else if (cycle.includes("lifetime")) mrrCny += price / 24;
+        else mrrCny += price;
+      }
+      const planLabel = String(p.plan_title || p.plan_id || "未知套餐");
+      packageMap[planLabel] = (packageMap[planLabel] || 0) + 1;
+    } catch {}
+  }
+  const vipCancelCount = countEvent("vip_purchase_cancel");
+  const vipFailCount = countEvent("vip_purchase_fail");
+  const payingUsers = payingDeviceSet.size;
+  const commSteps = [
+    { key: "exposure", label: "订阅页曝光 (vip_exposure)", users: vipExpDevices, count: vipExposureCount },
+    { key: "click", label: "点击购买按钮 (vip_click)", users: vipClkDevices, count: vipClickCount },
+    { key: "start", label: "拉起 Apple 支付 (purchase_start)", users: vipStartDevices, count: countEvent("vip_purchase_start") },
+    { key: "success", label: "支付成功 (purchase_success)", users: payingUsers, count: vipSuccessRows.length },
+  ];
+  const commercialization = {
+    funnel: commSteps.map((s, i) => ({
+      ...s,
+      stepRate: i === 0 ? 100 : (commSteps[i - 1].users > 0 ? Math.round((s.users / commSteps[i - 1].users) * 1000) / 10 : null),
+    })),
+    cancelCount: vipCancelCount,
+    failCount: vipFailCount,
+    payingUsers,
+    totalRevenueCny: Math.round(totalRevenueCny * 100) / 100,
+    mrrCny: Math.round(mrrCny * 100) / 100,
+    arppuCny: payingUsers > 0 ? Math.round((totalRevenueCny / payingUsers) * 100) / 100 : 0,
+    payConversionRate: activeDevices > 0 ? Math.round((payingUsers / activeDevices) * 1000) / 10 : 0,
+    packageBreakdown: Object.entries(packageMap).map(([plan, count]) => ({ plan, count })),
+  };
+
+  // 7. Cost & Gross Margin Economics
+  const tokenAgg = db
+    .prepare(
+      `SELECT COUNT(*) AS calls,
+              COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+              COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(estimated_cost_cny), 0) AS total_cost
+       FROM llm_token_usage
+       WHERE created_at >= datetime('now', ?)${appWhere}`
+    )
+    .get(sinceExpr, ...appParams);
+  const byModel = db
+    .prepare(
+      `SELECT model_name,
+              COUNT(*) AS calls,
+              COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+              COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              ROUND(COALESCE(SUM(estimated_cost_cny), 0), 4) AS cost_cny
+       FROM llm_token_usage
+       WHERE created_at >= datetime('now', ?)${appWhere}
+       GROUP BY model_name
+       ORDER BY cost_cny DESC`
+    )
+    .all(sinceExpr, ...appParams);
+  const totalAiCostCny = Number(tokenAgg?.total_cost || 0);
+  const fixedMonthlyCostCny = parseFloat(getSetting("fixed_monthly_infra_cost_cny", "120")) || 120;
+  const periodFixedCostCny = Math.round((fixedMonthlyCostCny * (days / 30)) * 100) / 100;
+  const grossProfitCny = Math.round((totalRevenueCny - totalAiCostCny) * 100) / 100;
+  const grossMarginPct = totalRevenueCny > 0 ? Math.round((grossProfitCny / totalRevenueCny) * 1000) / 10 : null;
+  const costEconomics = {
+    trackedCalls: Number(tokenAgg?.calls || 0),
+    totalPromptTokens: Number(tokenAgg?.prompt_tokens || 0),
+    totalCompletionTokens: Number(tokenAgg?.completion_tokens || 0),
+    totalTokens: Number(tokenAgg?.total_tokens || 0),
+    totalAiCostCny: Math.round(totalAiCostCny * 10000) / 10000,
+    costPerParseCny: parseTotal > 0 ? Math.round((totalAiCostCny / parseTotal) * 10000) / 10000 : 0,
+    costPerCommitCny: commitCount > 0 ? Math.round((totalAiCostCny / commitCount) * 10000) / 10000 : 0,
+    fixedMonthlyCostCny,
+    periodFixedCostCny,
+    grossProfitCny,
+    grossMarginPct,
+    byModel,
+  };
+
   res.json({
     appId,
     days,
@@ -1278,7 +1691,9 @@ app.get("/admin/api/analytics/overview", requireAdmin, (req, res) => {
     activeDevices,
     totalDevices,
     d1RetentionRate: d1Base > 0 ? Math.round((d1Hit / d1Base) * 1000) / 10 : null,
+    d1SampleBase: d1Base,
     d7RetentionRate: d7Base > 0 ? Math.round((d7Hit / d7Base) * 1000) / 10 : null,
+    d7SampleBase: d7Base,
     appOpens,
     avgOpensPerUser: activeDevices > 0 ? Math.round((appOpens / activeDevices) * 10) / 10 : 0,
     avgSessionDurationMs: Math.round(sessionStats?.avg_dur || 0),
@@ -1286,6 +1701,7 @@ app.get("/admin/api/analytics/overview", requireAdmin, (req, res) => {
       ahaStats?.total_devices > 0
         ? Math.round((ahaStats.committed_devices / ahaStats.total_devices) * 1000) / 10
         : 0,
+    ahaSampleBase: Number(ahaStats?.total_devices || 0),
     avgTimeToFirstCommitSec: Math.round(ahaStats?.avg_first_commit_sec || 0),
     parseTotal,
     parseSuccess,
@@ -1310,6 +1726,24 @@ app.get("/admin/api/analytics/overview", requireAdmin, (req, res) => {
     linkDomainStats,
     vipEntryStats,
     appComparison,
+    northStar: {
+      weeklyCheckins,
+      weeklyCommits,
+      weeklyActiveCookers,
+      mau30,
+      dauMauRatio: mau30 > 0 ? Math.round((todayDAU / mau30) * 1000) / 10 : 0,
+      todayNewDevices,
+      todayReturningDevices,
+      resurrectedCount,
+      resurrectionBase,
+      resurrectionRate: resurrectionBase > 0 ? Math.round((resurrectedCount / resurrectionBase) * 1000) / 10 : null,
+    },
+    conversionFunnel,
+    retentionStructure,
+    engagementDistribution,
+    aiQuality,
+    commercialization,
+    costEconomics,
     ingredientsVersion: parseInt(getSetting("ingredients_version", "1"), 10) || 1,
     storageMode: getStorageMode(),
     dbPath,
@@ -4242,6 +4676,30 @@ app.post("/api/v1/llm/chat", async (req, res) => {
         );
       } catch (_) {}
 
+      // 记录真实 Token 消耗与预估成本（用于中台单次解析成本与毛利率看板）
+      if (upstreamResp.ok) {
+        try {
+          const parsedBody = JSON.parse(rawText);
+          const usage = parsedBody?.usage || {};
+          const pTok = Number(usage.prompt_tokens || 0);
+          const cTok = Number(usage.completion_tokens || 0);
+          const tTok = Number(usage.total_tokens || pTok + cTok);
+          if (tTok > 0) {
+            // 默认按豆包多模态主力模型单价估算（输入 ¥0.0008/1K，输出 ¥0.002/1K；lite/flash 按半价）
+            const mLower = String(upstreamModel || "").toLowerCase();
+            const inRate = mLower.includes("lite") || mLower.includes("flash") ? 0.0003 : 0.0008;
+            const outRate = mLower.includes("lite") || mLower.includes("flash") ? 0.0006 : 0.002;
+            const estCost = (pTok / 1000) * inRate + (cTok / 1000) * outRate;
+            db.prepare(`
+              INSERT INTO llm_token_usage (
+                app_id, device_id, account_id, model_name, feature, billing_type,
+                prompt_tokens, completion_tokens, total_tokens, estimated_cost_cny, duration_ms, success
+              ) VALUES ('cooky', ?, ?, ?, 'recipe_parse', ?, ?, ?, ?, ?, ?, 1)
+            `).run(deviceId.slice(0, 64), acc.id, String(upstreamModel || ""), billingType, pTok, cTok, tTok, estCost, durMs);
+          }
+        } catch (_) {}
+      }
+
       if (upstreamResp.ok || !retryableStatuses.has(upstreamResp.status) || i === candidates.length - 1) {
         res.status(upstreamResp.status);
         res.setHeader("Content-Type", upstreamResp.headers.get("content-type") || "application/json; charset=utf-8");
@@ -4591,6 +5049,383 @@ app.post("/admin/api/cloudkit/sync-ingredients", requireAdmin, requireRole("supe
     return res.status(400).json(result);
   }
   res.json(result);
+});
+
+// ============================================================
+// User Data Lightweight Backup & Cloud Restore (Folders + Recipe IDs + URLs)
+// ============================================================
+function resolveBackupUserKey(appleUserId, deviceId) {
+  const apple = String(appleUserId || "").trim();
+  if (apple) return `apple:${apple}`;
+  const dev = String(deviceId || "").trim();
+  if (dev) return `device:${dev}`;
+  return "";
+}
+
+function parseSingleRecipeFromRawJson(rawJsonStr, preferredTitle = "") {
+  if (!rawJsonStr || typeof rawJsonStr !== "string") return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawJsonStr);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+
+  let target = parsed;
+  if (Array.isArray(parsed.dishes) && parsed.dishes.length > 0) {
+    const cleanPref = String(preferredTitle || "").trim();
+    target =
+      (cleanPref && parsed.dishes.find((d) => String(d?.title || "").trim() === cleanPref)) ||
+      parsed.dishes[0];
+  }
+  if (!target || typeof target !== "object") return null;
+  if (!target.title && !target.steps && !target.ingredients) return null;
+
+  const normalizeIng = (arr) =>
+    Array.isArray(arr)
+      ? arr
+          .filter((x) => x && String(x.name || "").trim())
+          .map((x) => ({
+            name: String(x.name || "").trim(),
+            english: String(x.english || "").trim(),
+            amount: String(x.amount || "").trim(),
+          }))
+      : [];
+
+  const mainList = normalizeIng(target.ingredients?.main || target.main_ingredients);
+  const auxList = normalizeIng(target.ingredients?.auxiliary || target.auxiliary_ingredients);
+  const seasonings = Array.isArray(target.seasonings)
+    ? target.seasonings
+        .filter((s) => s && String(s.name || "").trim())
+        .map((s) => ({
+          name: String(s.name || "").trim(),
+          english: String(s.english || "").trim(),
+          amount: String(s.amount || "").trim(),
+          ratio: Number.isFinite(Number(s.ratio)) ? Number(s.ratio) : 0.5,
+        }))
+    : [];
+  const steps = Array.isArray(target.steps)
+    ? target.steps
+        .filter((st) => st && String(st.text || "").trim())
+        .map((st, idx) => ({
+          number: String(st.number || String(idx + 1).padStart(2, "0")),
+          text: String(st.text || "").trim(),
+          stage: st.stage ? String(st.stage) : null,
+        }))
+    : [];
+  const chefNotes = Array.isArray(target.chef_notes)
+    ? target.chef_notes.map((n) => String(n || "").trim()).filter(Boolean)
+    : [];
+
+  return {
+    title: String(target.title || preferredTitle || "").trim(),
+    english_title: String(target.english_title || "").trim(),
+    subtitle: String(target.subtitle || "").trim(),
+    description: String(target.description || "").trim(),
+    cooking_time: String(target.cooking_time || "20分钟").trim(),
+    calories: String(target.calories || "450大卡").trim(),
+    difficulty: String(target.difficulty || "Easy").trim(),
+    main_ingredients: mainList,
+    auxiliary_ingredients: auxList,
+    seasonings,
+    steps,
+    chef_notes: chefNotes,
+  };
+}
+
+function lookupRecipeDataForBackupItem(row) {
+  const dishId = String(row.dish_id || "").trim();
+  const taskId = String(row.task_id || "").trim();
+  const recipeUrl = String(row.recipe_url || "").trim();
+  const dishName = String(row.dish_name || "").trim();
+
+  // 1. 精确匹配 llm_parse_logs.task_id
+  if (taskId) {
+    const byTask = db
+      .prepare(
+        "SELECT output_json FROM llm_parse_logs WHERE task_id = ? AND output_json != '' AND status != 'failed' ORDER BY id DESC LIMIT 1"
+      )
+      .get(taskId);
+    const parsed = parseSingleRecipeFromRawJson(byTask?.output_json, dishName);
+    if (parsed) return { matched: true, source: "llm_parse_logs(task_id)", recipe: parsed };
+  }
+
+  // 2. 用 dish_id 去掉 dish_ 前缀做 task_id 前缀匹配（兼容老版本未存完整 task_id 的菜谱）
+  if (dishId.startsWith("dish_") && dishId.length >= 11) {
+    const prefix = dishId.slice(5);
+    const byPrefix = db
+      .prepare(
+        "SELECT output_json FROM llm_parse_logs WHERE task_id LIKE ? AND output_json != '' AND status != 'failed' ORDER BY id DESC LIMIT 1"
+      )
+      .get(`${prefix}%`);
+    const parsed = parseSingleRecipeFromRawJson(byPrefix?.output_json, dishName);
+    if (parsed) return { matched: true, source: "llm_parse_logs(dish_prefix)", recipe: parsed };
+  }
+
+  // 3. 通过原始链接匹配 recipe_url_cache 或 llm_parse_logs
+  if (recipeUrl) {
+    const byExactCache = db
+      .prepare("SELECT recipe_json FROM recipe_url_cache WHERE source_url = ? AND recipe_json != '' ORDER BY id DESC LIMIT 1")
+      .get(recipeUrl);
+    const parsedExact = parseSingleRecipeFromRawJson(byExactCache?.recipe_json, dishName);
+    if (parsedExact) return { matched: true, source: "recipe_url_cache(source_url)", recipe: parsedExact };
+
+    const contentId = extractContentId("", recipeUrl);
+    if (contentId) {
+      const byCidCache = db
+        .prepare("SELECT recipe_json FROM recipe_url_cache WHERE url_key LIKE ? AND recipe_json != '' ORDER BY id DESC LIMIT 1")
+        .get(`%:${contentId}`);
+      const parsedCid = parseSingleRecipeFromRawJson(byCidCache?.recipe_json, dishName);
+      if (parsedCid) return { matched: true, source: "recipe_url_cache(content_id)", recipe: parsedCid };
+
+      const byCidLog = db
+        .prepare(
+          "SELECT output_json FROM llm_parse_logs WHERE content_id = ? AND output_json != '' AND status != 'failed' ORDER BY id DESC LIMIT 1"
+        )
+        .get(contentId);
+      const parsedCidLog = parseSingleRecipeFromRawJson(byCidLog?.output_json, dishName);
+      if (parsedCidLog) return { matched: true, source: "llm_parse_logs(content_id)", recipe: parsedCidLog };
+    }
+
+    const byInputLog = db
+      .prepare(
+        "SELECT output_json FROM llm_parse_logs WHERE input = ? AND output_json != '' AND status != 'failed' ORDER BY id DESC LIMIT 1"
+      )
+      .get(recipeUrl);
+    const parsedInput = parseSingleRecipeFromRawJson(byInputLog?.output_json, dishName);
+    if (parsedInput) return { matched: true, source: "llm_parse_logs(input)", recipe: parsedInput };
+  }
+
+  return { matched: false, source: "", recipe: null };
+}
+
+// Client API: 轻量同步用户文件夹名 + 入库食谱 ID + 食谱链接到 ECS
+app.post("/api/v1/user-backup/sync", (req, res) => {
+  const body = req.body || {};
+  const appleUserId = String(body.appleUserId || "").trim();
+  const deviceId = String(body.deviceId || "").trim();
+  const nickname = String(body.nickname || "").trim().slice(0, 80);
+  const userKey = resolveBackupUserKey(appleUserId, deviceId);
+  if (!userKey) {
+    return res.status(400).json({ error: "missing appleUserId or deviceId" });
+  }
+
+  const folders = Array.isArray(body.folders) ? body.folders : [];
+  const normalizedRows = [];
+  const seenDishIds = new Set();
+
+  for (const folder of folders.slice(0, 200)) {
+    const folderId = String(folder?.folderId || "").trim().slice(0, 80);
+    const folderName = String(folder?.folderName || "").trim().slice(0, 80) || "未命名文件夹";
+    const folderIcon = String(folder?.folderIcon || "🍽️").trim().slice(0, 16) || "🍽️";
+    const recipes = Array.isArray(folder?.recipes) ? folder.recipes : [];
+    for (const r of recipes.slice(0, 500)) {
+      const dishId = String(r?.dishId || "").trim().slice(0, 120);
+      if (!dishId || dishId.startsWith("preset_") || seenDishIds.has(dishId)) continue;
+      seenDishIds.add(dishId);
+      normalizedRows.push({
+        folderId,
+        folderName,
+        folderIcon,
+        dishId,
+        taskId: String(r?.taskId || "").trim().slice(0, 120),
+        recipeUrl: String(r?.recipeUrl || "").trim().slice(0, 1000),
+        dishName: String(r?.dishName || "").trim().slice(0, 120),
+      });
+    }
+  }
+
+  const folderNameSet = new Set(normalizedRows.map((x) => x.folderName));
+
+  const tx = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO user_backup_users (user_key, apple_user_id, device_id, nickname, folder_count, recipe_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(user_key) DO UPDATE SET
+        apple_user_id = CASE WHEN excluded.apple_user_id != '' THEN excluded.apple_user_id ELSE user_backup_users.apple_user_id END,
+        device_id = CASE WHEN excluded.device_id != '' THEN excluded.device_id ELSE user_backup_users.device_id END,
+        nickname = CASE WHEN excluded.nickname != '' THEN excluded.nickname ELSE user_backup_users.nickname END,
+        folder_count = excluded.folder_count,
+        recipe_count = excluded.recipe_count,
+        updated_at = datetime('now')
+    `).run(userKey, appleUserId, deviceId, nickname, folderNameSet.size, normalizedRows.length);
+
+    db.prepare("DELETE FROM user_recipe_backups WHERE user_key = ?").run(userKey);
+
+    const ins = db.prepare(`
+      INSERT INTO user_recipe_backups (user_key, folder_id, folder_name, folder_icon, dish_id, task_id, recipe_url, dish_name, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `);
+    for (const row of normalizedRows) {
+      ins.run(userKey, row.folderId, row.folderName, row.folderIcon, row.dishId, row.taskId, row.recipeUrl, row.dishName);
+    }
+  });
+  tx();
+
+  res.json({
+    ok: true,
+    userKey,
+    folderCount: folderNameSet.size,
+    recipeCount: normalizedRows.length,
+  });
+});
+
+// Client API: 拉取用户云端备份并根据食谱 ID/链接从 ECS 数据库查出结构化食谱数据（不含图片）
+app.post("/api/v1/user-backup/restore", (req, res) => {
+  const body = req.body || {};
+  const appleUserId = String(body.appleUserId || "").trim();
+  const deviceId = String(body.deviceId || "").trim();
+  if (!appleUserId && !deviceId) {
+    return res.status(400).json({ error: "missing appleUserId or deviceId" });
+  }
+
+  const candidateKeys = [];
+  if (appleUserId) candidateKeys.push(`apple:${appleUserId}`);
+  if (deviceId) candidateKeys.push(`device:${deviceId}`);
+
+  // 合并查询（优先 Apple ID，补充同设备历史备份，按 dish_id 去重）
+  const placeholders = candidateKeys.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT * FROM user_recipe_backups WHERE user_key IN (${placeholders}) ORDER BY updated_at DESC, id ASC`
+    )
+    .all(...candidateKeys);
+
+  const deduped = [];
+  const seen = new Set();
+  for (const r of rows) {
+    if (seen.has(r.dish_id)) continue;
+    seen.add(r.dish_id);
+    const lookup = lookupRecipeDataForBackupItem(r);
+    if (lookup.matched && lookup.recipe) {
+      deduped.push({
+        folderId: r.folder_id || "",
+        folderName: r.folder_name || "云端恢复",
+        folderIcon: r.folder_icon || "🍽️",
+        dishId: r.dish_id,
+        taskId: r.task_id || "",
+        recipeUrl: r.recipe_url || "",
+        matchSource: lookup.source,
+        recipe: lookup.recipe,
+      });
+    }
+  }
+
+  res.json({
+    ok: true,
+    totalBackedUp: rows.length,
+    restorableCount: deduped.length,
+    items: deduped,
+  });
+});
+
+// Admin API: 用户数据备份总览与列表
+app.get("/admin/api/user-backups", requireAdmin, (req, res) => {
+  const q = String(req.query.q || "").trim();
+  const stats = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS totalUsers,
+        COALESCE(SUM(folder_count), 0) AS totalFolders,
+        COALESCE(SUM(recipe_count), 0) AS totalRecipes
+       FROM user_backup_users`
+    )
+    .get();
+
+  let users = [];
+  if (q) {
+    const like = `%${q}%`;
+    users = db
+      .prepare(
+        `SELECT DISTINCT u.*
+         FROM user_backup_users u
+         LEFT JOIN user_recipe_backups b ON b.user_key = u.user_key
+         WHERE u.user_key LIKE ? OR u.apple_user_id LIKE ? OR u.device_id LIKE ? OR u.nickname LIKE ?
+            OR b.folder_name LIKE ? OR b.dish_id LIKE ? OR b.task_id LIKE ? OR b.recipe_url LIKE ? OR b.dish_name LIKE ?
+         ORDER BY u.updated_at DESC
+         LIMIT 200`
+      )
+      .all(like, like, like, like, like, like, like, like, like);
+  } else {
+    users = db
+      .prepare("SELECT * FROM user_backup_users ORDER BY updated_at DESC LIMIT 200")
+      .all();
+  }
+
+  res.json({
+    ok: true,
+    stats: {
+      totalUsers: Number(stats?.totalUsers || 0),
+      totalFolders: Number(stats?.totalFolders || 0),
+      totalRecipes: Number(stats?.totalRecipes || 0),
+    },
+    users,
+  });
+});
+
+// Admin API: 查看单个用户的文件夹与食谱备份明细（含云端查库命中状态）
+app.get("/admin/api/user-backups/:userKey", requireAdmin, (req, res) => {
+  const userKey = decodeURIComponent(String(req.params.userKey || "")).trim();
+  if (!userKey) return res.status(400).json({ error: "missing userKey" });
+
+  const user = db.prepare("SELECT * FROM user_backup_users WHERE user_key = ?").get(userKey);
+  if (!user) return res.status(404).json({ error: "未找到该用户备份记录" });
+
+  const rows = db
+    .prepare("SELECT * FROM user_recipe_backups WHERE user_key = ? ORDER BY folder_name ASC, updated_at DESC")
+    .all(userKey);
+
+  const folderMap = new Map();
+  let matchedCount = 0;
+
+  for (const r of rows) {
+    const lookup = lookupRecipeDataForBackupItem(r);
+    if (lookup.matched) matchedCount += 1;
+    const fKey = r.folder_name || "未命名文件夹";
+    if (!folderMap.has(fKey)) {
+      folderMap.set(fKey, {
+        folderId: r.folder_id || "",
+        folderName: fKey,
+        folderIcon: r.folder_icon || "🍽️",
+        recipes: [],
+      });
+    }
+    folderMap.get(fKey).recipes.push({
+      dishId: r.dish_id,
+      taskId: r.task_id || "",
+      recipeUrl: r.recipe_url || "",
+      dishName: lookup.recipe?.title || r.dish_name || "",
+      matched: lookup.matched,
+      matchSource: lookup.source,
+      updatedAt: r.updated_at,
+    });
+  }
+
+  res.json({
+    ok: true,
+    user,
+    matchedCount,
+    totalRecipes: rows.length,
+    folders: Array.from(folderMap.values()),
+  });
+});
+
+app.delete("/admin/api/user-backups/:userKey", requireAdmin, requireRole("super_admin", "operator"), (req, res) => {
+  const userKey = decodeURIComponent(String(req.params.userKey || "")).trim();
+  if (!userKey) return res.status(400).json({ error: "missing userKey" });
+  const tx = db.transaction(() => {
+    db.prepare("DELETE FROM user_recipe_backups WHERE user_key = ?").run(userKey);
+    db.prepare("DELETE FROM user_backup_users WHERE user_key = ?").run(userKey);
+  });
+  tx();
+  recordAuditLog(req, {
+    action: "user_backup.delete",
+    targetType: "user_backup",
+    targetName: userKey,
+    summary: `删除用户备份索引「${userKey}」`,
+  });
+  res.json({ ok: true });
 });
 
 app.listen(PORT, "0.0.0.0", () => {

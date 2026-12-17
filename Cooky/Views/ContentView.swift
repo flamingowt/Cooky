@@ -131,6 +131,14 @@ public struct ContentView: View {
                     },
                     onDishUpdated: { updatedDish in
                         selectedDish = updatedDish
+                        if !selectedDeckItems.isEmpty {
+                            selectedDeckItems = selectedDeckItems.map { item in
+                                if case .dish(let existing) = item, existing.id == updatedDish.id {
+                                    return .dish(updatedDish)
+                                }
+                                return item
+                            }
+                        }
                     },
                     onDismiss: {
                         selectedDish = nil
@@ -305,36 +313,39 @@ public struct ContentView: View {
             }
 
         case "detail":
-            // Expand 米饭精选 -> open 广式腊味煲仔饭 floating card -> expand fullscreen
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            // Home -> slow expand 米饭精选 -> slow 3D flip 广式腊味煲仔饭 -> slow silky GPU fullscreen expand
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
                 if let rice = dataManager.categories.first(where: { $0.id == "rice" }) {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
+                    withAnimation(.spring(response: 0.78, dampingFraction: 0.88)) {
                         selectedCategory = rice
                     }
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) {
                 if let dish = allDishes.first(where: { $0.id == "preset_03" }) ?? allDishes.first {
                     selectedDishFrame = .zero
                     selectedDish = dish
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.4) {
                 NotificationCenter.default.post(name: Notification.Name("CookyPromoExpandFullscreen"), object: nil)
             }
 
-        case "plan":
-            // Slide to Meal Plan Calendar -> open smart MonthMealPlannerSheet -> trigger smart generate!
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.84)) {
+        case "calendar_photo":
+            // Slide to Meal Calendar -> add album food photo to today -> open photo card -> close photo card
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                withAnimation(.spring(response: 0.62, dampingFraction: 0.86)) {
                     primaryTab = 1
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                NotificationCenter.default.post(name: Notification.Name("CookyPromoOpenPlanner"), object: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoAddCalendarPhoto"), object: nil)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) {
-                NotificationCenter.default.post(name: Notification.Name("CookyPromoGeneratePlan"), object: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoOpenCalendarPhoto"), object: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.9) {
+                NotificationCenter.default.post(name: Notification.Name("CookyPromoCloseModal"), object: nil)
             }
 
         default:
@@ -372,6 +383,18 @@ public struct ContentView: View {
                let dish = allDishes.first(where: { $0.id == dishId }) {
                 selectedDishFrame = .zero
                 selectedDish = dish
+            }
+        case "checkin-camera":
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.84)) {
+                selectedCategory = nil
+                selectedDish = nil
+                primaryTab = 1
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                NotificationCenter.default.post(
+                    name: Notification.Name("CookyTriggerCheckinCamera"),
+                    object: nil
+                )
             }
         case "import":
             let source = queryItems.first(where: { $0.name == "source" })?.value ?? "link"

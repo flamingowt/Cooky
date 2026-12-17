@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppIntents
+import ImageIO
 
 /// 小组件数据读取中心（优先读取共享容器，自动回退至内置精选数据）
 enum WidgetDataProvider {
@@ -28,11 +29,26 @@ enum WidgetDataProvider {
     }
     
     static func loadCookingRecords(dishes: [Dish]) -> [CookingRecord] {
+        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
+            let fileURL = containerURL.appendingPathComponent("cooky_cooking_records.json")
+            if let data = try? Data(contentsOf: fileURL),
+               let decoded = try? JSONDecoder().decode([CookingRecord].self, from: data) {
+                return decoded.filter { !$0.isPlanned }
+            }
+        }
         return CookingRecord.sampleRecords(dishes: dishes)
     }
     
     static func allDishes(from categories: [DishCategory]) -> [Dish] {
         categories.flatMap { $0.dishes }
+    }
+
+    static func categoryURL(id: String) -> URL {
+        var comps = URLComponents()
+        comps.scheme = "cooky"
+        comps.host = "category"
+        comps.queryItems = [URLQueryItem(name: "id", value: id)]
+        return comps.url ?? URL(string: "cooky://home")!
     }
     
     static func latestCookedDish() -> (dish: Dish, record: CookingRecord)? {
@@ -49,6 +65,54 @@ enum WidgetDataProvider {
             return (fallback, CookingRecord(id: "fallback", date: Date(), dishId: fallback.id, note: nil))
         }
         return nil
+    }
+}
+
+/// 小组件统一配色体系：浅色模式采用柔和暖雾米灰底色（避免纯白刺眼突兀），深色模式保持系统原生质感
+enum WidgetTheme {
+    @ViewBuilder
+    static func containerBackground(for colorScheme: ColorScheme) -> some View {
+        if colorScheme == .dark {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.125, green: 0.125, blue: 0.132),
+                    Color(red: 0.102, green: 0.102, blue: 0.108)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        } else {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.961, green: 0.949, blue: 0.929), // #F5F2ED 柔和暖米白
+                    Color(red: 0.933, green: 0.916, blue: 0.886)  // #EEEAE2 温润燕麦灰
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+    }
+
+    static func cardSurface(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(uiColor: .secondarySystemGroupedBackground)
+            : Color(red: 0.984, green: 0.978, blue: 0.965) // #FBF9F6 柔和象牙卡面
+    }
+
+    static func pillSurface(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(uiColor: .secondarySystemGroupedBackground)
+            : Color.black.opacity(0.055)
+    }
+
+    static func iconCircleSurface(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color(uiColor: .tertiarySystemGroupedBackground)
+            : Color(red: 0.937, green: 0.922, blue: 0.896)
+    }
+
+    static func cardBorder(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055)
     }
 }
 
@@ -81,31 +145,80 @@ struct WidgetBrandLogoView: View {
     }
 }
 
-/// 小组件图片视图（支持 Asset Catalog 内置图片及本地自定义图片）
+/// 小组件图片视图（支持 Asset Catalog 内置图片及本地自定义图片，强制 ImageIO 像素级降采样以符合 WidgetKit 严格内存与像素上限）
 struct WidgetDishImage: View {
     let imageName: String
+    var maxPixelSize: CGFloat = 320
     
     var body: some View {
-        if imageName.hasPrefix("custom_"),
-           let uiImg = loadCustomImage(named: imageName) {
+        if imageName.isEmpty {
+            placeholderView
+        } else if (imageName.hasPrefix("custom_") || imageName.hasPrefix("calendar_photo_")),
+                  let uiImg = loadDownsampledCustomImage(named: imageName, maxPixelSize: maxPixelSize) {
             Image(uiImage: uiImg)
                 .resizable()
                 .scaledToFill()
-        } else {
-            Image(imageName)
+        } else if let assetImg = loadDownsampledAssetImage(named: imageName, maxPixelSize: maxPixelSize) {
+            Image(uiImage: assetImg)
                 .resizable()
                 .scaledToFill()
+        } else {
+            placeholderView
+        }
+    }
+
+    private var placeholderView: some View {
+        ZStack {
+            Color(uiColor: .secondarySystemGroupedBackground)
+            Image(systemName: "fork.knife")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(Color(uiColor: .tertiaryLabel))
         }
     }
     
-    private func loadCustomImage(named name: String) -> UIImage? {
-        if let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetDataProvider.appGroupId) {
-            let url = containerURL.appendingPathComponent("CustomDishImages", isDirectory: true).appendingPathComponent("\(name).jpg")
-            if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
-                return img
+    private func loadDownsampledCustomImage(named name: String, maxPixelSize: CGFloat) -> UIImage? {
+        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetDataProvider.appGroupId) else {
+            return nil
+        }
+        let dir = containerURL.appendingPathComponent("CustomDishImages", isDirectory: true)
+        let candidates = name.hasSuffix(".jpg") ? [name] : [name, "\(name).jpg"]
+        for file in candidates {
+            let fileURL = dir.appendingPathComponent(file)
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               let thumb = downsampleImage(at: fileURL, maxPixelSize: maxPixelSize) {
+                return thumb
             }
         }
         return nil
+    }
+
+    private func loadDownsampledAssetImage(named name: String, maxPixelSize: CGFloat) -> UIImage? {
+        guard let img = UIImage(named: name) else { return nil }
+        let pxW = img.size.width * img.scale
+        let pxH = img.size.height * img.scale
+        let maxDim = max(pxW, pxH)
+        guard maxDim > maxPixelSize, maxDim > 0 else { return img }
+        let ratio = maxPixelSize / maxDim
+        let targetSize = CGSize(width: max(1, round(pxW * ratio)), height: max(1, round(pxH * ratio)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
+    private func downsampleImage(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, sourceOpts) else { return nil }
+        let thumbOpts = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ] as CFDictionary
+        guard let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts) else { return nil }
+        return UIImage(cgImage: cgImg)
     }
 }
 

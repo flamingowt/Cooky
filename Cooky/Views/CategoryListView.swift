@@ -72,6 +72,7 @@ public struct CategoryListView: View {
     @ObservedObject private var queueManager = PendingRecipeQueueManager.shared
     @State private var draggedCategoryId: String? = nil
     @State private var isSettlingCategoryDrag: Bool = false
+    @State private var dragSessionToken: UUID = UUID()
     @State private var dragStartIndex: Int = 0
     @State private var hoverIndex: Int = 0
     @State private var dragOffsetY: CGFloat = 0
@@ -253,6 +254,13 @@ public struct CategoryListView: View {
                                     "category_id": category.id
                                 ])
                                 dataManager.enterEditMode()
+                            },
+                            onRename: { newName in
+                                dataManager.renameCategory(id: category.id, newName: newName)
+                                if activeCategory.id == category.id,
+                                   let fresh = dataManager.categories.first(where: { $0.id == category.id }) {
+                                    activeCategory = fresh
+                                }
                             }
                         )
                         .offset(y: visualShiftY)
@@ -285,16 +293,25 @@ public struct CategoryListView: View {
                         .overlay {
                             ReorderableCardGestureView(
                                 isEnabled: dataManager.isEditing && !isExpanded,
-                                minimumPressDuration: 0.16,
+                                minimumPressDuration: 0.12,
+                                allowsTitleBandTapPassthrough: true,
                                 onLongPressBegan: { _ in },
                                 onLongPressBeganWithScrollView: { touchLoc, sv in
+                                    // 若上一次拖拽残留或正在收尾，先安全重置，防止永久卡死
+                                    if draggedCategoryId != nil && draggedCategoryId != category.id {
+                                        forceResetCategoryDragState()
+                                    }
                                     guard !isSettlingCategoryDrag else { return }
+                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    let liveIndex = dataManager.categories.firstIndex(where: { $0.id == category.id }) ?? index
                                     if let sv = sv {
                                         homeDisplayLinkDriver.scrollView = sv
                                     }
+                                    let token = UUID()
+                                    dragSessionToken = token
                                     isSettlingCategoryDrag = false
-                                    dragStartIndex = index
-                                    hoverIndex = index
+                                    dragStartIndex = liveIndex
+                                    hoverIndex = liveIndex
                                     dragOffsetY = 0
                                     dragInitialTouchY = touchLoc.y
                                     dragCurrentTouchY = touchLoc.y
@@ -315,24 +332,25 @@ public struct CategoryListView: View {
                                 onDragEnded: {
                                     guard draggedCategoryId == category.id, !isSettlingCategoryDrag else { return }
                                     homeDisplayLinkDriver.stop()
-                                    let from = dragStartIndex
-                                    let to = hoverIndex
+                                    let token = dragSessionToken
+                                    let maxIdx = max(0, dataManager.categories.count - 1)
+                                    let from = min(max(0, dragStartIndex), maxIdx)
+                                    let to = min(max(0, hoverIndex), maxIdx)
                                     let targetOffsetY = CGFloat(to - from) * slotStep
                                     
                                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                     
-                                    // 1. 无冲突显式弹簧动画：当前卡片从手指松开处自然滑回目标槽位，缩放与阴影同步柔和复原
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                                         isSettlingCategoryDrag = true
                                         dragOffsetY = targetOffsetY
                                     }
                                     
-                                    // 2. 弹簧落地后再在禁用动画事务中原子提交数据换位并清零偏移，零闪回
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+                                        guard dragSessionToken == token else { return }
                                         var tx = Transaction()
                                         tx.disablesAnimations = true
                                         withTransaction(tx) {
-                                            if from != to {
+                                            if from != to && from < dataManager.categories.count && to < dataManager.categories.count {
                                                 dataManager.moveCategory(from: from, to: to, autoSave: true)
                                             }
                                             draggedCategoryId = nil
@@ -345,6 +363,7 @@ public struct CategoryListView: View {
                                 },
                                 onDragCancelled: {
                                     guard draggedCategoryId == category.id, !isSettlingCategoryDrag else { return }
+                                    let token = dragSessionToken
                                     homeDisplayLinkDriver.stop()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                                         isSettlingCategoryDrag = true
@@ -352,15 +371,8 @@ public struct CategoryListView: View {
                                         dragOffsetY = 0
                                     }
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
-                                        var tx = Transaction()
-                                        tx.disablesAnimations = true
-                                        withTransaction(tx) {
-                                            draggedCategoryId = nil
-                                            isSettlingCategoryDrag = false
-                                            dragOffsetY = 0
-                                            hoverIndex = 0
-                                            dragStartIndex = 0
-                                        }
+                                        guard dragSessionToken == token else { return }
+                                        forceResetCategoryDragState()
                                     }
                                 }
                             )
@@ -398,12 +410,12 @@ public struct CategoryListView: View {
                 .padding(.bottom, 40)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if dataManager.isEditing && draggedCategoryId == nil {
+                    if dataManager.isEditing && draggedCategoryId == nil && !isSettlingCategoryDrag {
                         dataManager.exitEditMode()
                     }
                 }
             }
-            .scrollDisabled(isOverlayActive)
+            .scrollDisabled(isOverlayActive || draggedCategoryId != nil || isSettlingCategoryDrag)
             .onReceive(OnboardingAnchorStore.shared.$scrollCommand.compactMap { $0 }) { target in
                 coachScrollTarget = target
             }
@@ -444,7 +456,7 @@ public struct CategoryListView: View {
             
             // Layer 2: Persistent Expanded Category Detail View (never destroyed mid-animation)
             CategoryDetailView(
-                category: activeCategory,
+                category: dataManager.categories.first(where: { $0.id == activeCategory.id }) ?? activeCategory,
                 sourceCategoryFrame: activeCategoryFrame,
                 sourceFanDeckCenter: activeFannedDeckCenter,
                 isExpanded: isExpanded,
@@ -622,7 +634,32 @@ public struct CategoryListView: View {
                 }
             }
         }
+        .onChange(of: dataManager.isEditing) { _, nowEditing in
+            if !nowEditing {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                forceResetCategoryDragState()
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded {
+                forceResetCategoryDragState()
+            }
+        }
+        .onChange(of: dataManager.categories) { _, cats in
+            if let fresh = cats.first(where: { $0.id == activeCategory.id }) {
+                activeCategory = fresh
+            }
+            if let dragged = draggedCategoryId, !cats.contains(where: { $0.id == dragged }) {
+                forceResetCategoryDragState()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            if draggedCategoryId != nil || isSettlingCategoryDrag {
+                forceResetCategoryDragState()
+            }
+        }
         .onDisappear {
+            forceResetCategoryDragState()
             AnalyticsManager.shared.trackPageLeave("category_list")
         }
     }
@@ -852,6 +889,20 @@ public struct CategoryListView: View {
     }
     
     // MARK: - Drag Shift Calculation
+    private func forceResetCategoryDragState() {
+        homeDisplayLinkDriver.stop()
+        dragSessionToken = UUID()
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            draggedCategoryId = nil
+            isSettlingCategoryDrag = false
+            dragOffsetY = 0
+            hoverIndex = 0
+            dragStartIndex = 0
+        }
+    }
+
     private func calculateCategoryVisualShift(index: Int, categoryId: String) -> CGFloat {
         guard draggedCategoryId != nil else { return 0 }
         if categoryId == draggedCategoryId {

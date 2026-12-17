@@ -366,6 +366,8 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
         let deletedDishes: [DeletedDishItem]
         let cookingRecords: [CookingRecord]
         let userNickname: String
+        let userBio: String?
+        let userIdNumber: String?
         let selectedAvatarPreset: String
         let hasCustomAvatar: Bool
         // 兼容历史云端快照解码
@@ -597,8 +599,16 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
                let asset = remote["payload"] as? CKAsset,
                let fileURL = asset.fileURL,
                (localUpdatedAt == nil || remoteDate.timeIntervalSince(localUpdatedAt!) > 1.5) {
-                let data = try Data(contentsOf: fileURL)
-                let decoded = try JSONDecoder().decode(CloudLibraryPayload.self, from: data)
+                let rawData = try Data(contentsOf: fileURL)
+                let compression = (remote["compression"] as? String) ?? ""
+                let jsonData: Data
+                if compression == "zlib",
+                   let inflated = try? (rawData as NSData).decompressed(using: .zlib) as Data {
+                    jsonData = inflated
+                } else {
+                    jsonData = rawData
+                }
+                let decoded = try JSONDecoder().decode(CloudLibraryPayload.self, from: jsonData)
                 try await applyRemotePayload(decoded)
                 let syncedTime = Date()
                 self.lastSyncedAt = syncedTime
@@ -643,29 +653,35 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
             await uploadCustomAvatarIfNeeded(avatarData)
         }
 
-        // 2. 序列化并打包为 CKAsset 写入主快照记录
+        // 2. 序列化并启用原生 zlib 无损压缩，打包为 CKAsset 写入主快照记录（体积缩减 70%~85%）
         let payload = CloudLibraryPayload(
-            schemaVersion: 1,
+            schemaVersion: 2,
             updatedAt: now,
             categories: dm.categories,
             deletedCategories: dm.deletedCategories,
             deletedDishes: dm.deletedDishes,
             cookingRecords: cookingRecords,
             userNickname: dm.userNickname,
+            userBio: dm.userBio,
+            userIdNumber: dm.userIdNumber,
             selectedAvatarPreset: dm.selectedAvatarPreset,
             hasCustomAvatar: dm.customAvatarData != nil,
             boundPhoneNumber: nil,
             boundWeChatNickname: nil
         )
         let jsonData = try JSONEncoder().encode(payload)
+        let compressedData = (try? (jsonData as NSData).compressed(using: .zlib) as Data) ?? jsonData
+        let isCompressed = compressedData.count < jsonData.count
+        let uploadData = isCompressed ? compressedData : jsonData
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cooky_cloud_snapshot_\(UUID().uuidString).json")
-        try jsonData.write(to: tempURL, options: .atomic)
+            .appendingPathComponent("cooky_cloud_snapshot_\(UUID().uuidString).\(isCompressed ? "zlib" : "json")")
+        try uploadData.write(to: tempURL, options: .atomic)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let record = existingRecord ?? CKRecord(recordType: snapshotRecordType, recordID: CKRecord.ID(recordName: snapshotRecordName))
         record["updatedAt"] = now as CKRecordValue
         record["deviceName"] = UIDevice.current.name as CKRecordValue
+        record["compression"] = (isCompressed ? "zlib" : "none") as CKRecordValue
         record["payload"] = CKAsset(fileURL: tempURL)
 
         _ = try await privateDB.save(record)
@@ -694,10 +710,17 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
         NotificationCenter.default.post(name: Self.didRestoreRemoteRecordsNotification, object: cleanedRecords)
 
         if !payload.userNickname.isEmpty {
-            dm.updateProfile(nickname: payload.userNickname, bio: dm.userBio, triggerCloudSync: false)
+            let resolvedBio = payload.userBio ?? dm.userBio
+            dm.updateProfile(nickname: payload.userNickname, bio: resolvedBio, triggerCloudSync: false)
             if payload.userNickname != "船长" && payload.userNickname != "游客" {
                 UserDefaults.standard.set(true, forKey: hasCompletedNicknameSetupKey)
             }
+        } else if let bio = payload.userBio, bio != dm.userBio {
+            dm.updateProfile(nickname: dm.userNickname, bio: bio, triggerCloudSync: false)
+        }
+        if let idNum = payload.userIdNumber, !idNum.isEmpty {
+            dm.userIdNumber = idNum
+            UserDefaults.standard.set(idNum, forKey: "cooky_user_id_number")
         }
         if !payload.selectedAvatarPreset.isEmpty {
             dm.selectedAvatarPreset = payload.selectedAvatarPreset
@@ -748,6 +771,27 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
         return CKRecord.ID(recordName: "media_\(safe)")
     }
 
+    /// 将本地图片按目标长边与 JPEG 质量压缩为临时文件再上传 iCloud（仅当压缩后更小时采用，兼顾画质与云端空间）
+    private func compressedImageDataForCloud(_ rawData: Data, maxLongEdge: CGFloat, quality: CGFloat) -> Data {
+        guard let img = UIImage(data: rawData), img.size.width > 0, img.size.height > 0 else {
+            return rawData
+        }
+        let maxDim = max(img.size.width, img.size.height)
+        let scale = min(1.0, maxLongEdge / maxDim)
+        let targetSize = CGSize(width: max(1, round(img.size.width * scale)), height: max(1, round(img.size.height * scale)))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        let rendered = renderer.image { _ in
+            img.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        if let compressed = rendered.jpegData(compressionQuality: quality), compressed.count < rawData.count {
+            return compressed
+        }
+        return rawData
+    }
+
     private func uploadMissingMediaFiles(_ fileNames: [String]) async {
         var uploaded = Set(UserDefaults.standard.stringArray(forKey: uploadedMediaSetKey) ?? [])
         let fm = FileManager.default
@@ -755,12 +799,17 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
 
         for name in fileNames where !uploaded.contains(name) {
             let fileURL = documentsURL.appendingPathComponent(name)
-            guard fm.fileExists(atPath: fileURL.path) else { continue }
+            guard fm.fileExists(atPath: fileURL.path),
+                  let rawData = try? Data(contentsOf: fileURL) else { continue }
+            let uploadBytes = compressedImageDataForCloud(rawData, maxLongEdge: 1200, quality: 0.78)
+            let tempURL = fm.temporaryDirectory.appendingPathComponent("cooky_media_\(UUID().uuidString).jpg")
             let recID = mediaRecordID(for: name)
             do {
+                try uploadBytes.write(to: tempURL, options: .atomic)
+                defer { try? fm.removeItem(at: tempURL) }
                 let record = (try? await fetchRecordIfExists(id: recID)) ?? CKRecord(recordType: mediaRecordType, recordID: recID)
                 record["fileName"] = name as CKRecordValue
-                record["file"] = CKAsset(fileURL: fileURL)
+                record["file"] = CKAsset(fileURL: tempURL)
                 _ = try await privateDB.save(record)
                 uploaded.insert(name)
                 changed = true
@@ -794,15 +843,22 @@ public final class CookyCloudSyncManager: NSObject, ObservableObject {
     }
 
     private func uploadCustomAvatarIfNeeded(_ data: Data) async {
+        let compressed = compressedImageDataForCloud(data, maxLongEdge: 400, quality: 0.78)
+        let digestKey = "cooky_icloud_last_avatar_digest_v1"
+        let digest = "\(compressed.count)_\(compressed.prefix(32).base64EncodedString())"
+        if UserDefaults.standard.string(forKey: digestKey) == digest {
+            return
+        }
         let recID = CKRecord.ID(recordName: "media_custom_avatar")
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("cooky_avatar_\(UUID().uuidString).jpg")
         do {
-            try data.write(to: tempURL, options: .atomic)
+            try compressed.write(to: tempURL, options: .atomic)
             defer { try? FileManager.default.removeItem(at: tempURL) }
             let record = (try? await fetchRecordIfExists(id: recID)) ?? CKRecord(recordType: mediaRecordType, recordID: recID)
             record["fileName"] = "custom_avatar.jpg" as CKRecordValue
             record["file"] = CKAsset(fileURL: tempURL)
             _ = try await privateDB.save(record)
+            UserDefaults.standard.set(digest, forKey: digestKey)
         } catch {
             print("⚠️ [CookyCloudSync] Avatar upload error: \(error.localizedDescription)")
         }

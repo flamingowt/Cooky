@@ -11,7 +11,8 @@ struct CategoryMediumEntry: TimelineEntry {
 struct CategoryMediumProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> CategoryMediumEntry {
         let categories = WidgetDataProvider.loadCategories()
-        return CategoryMediumEntry(date: Date(), category: categories.first!)
+        let fallback = categories.first ?? DishCategory.sampleCategories[0]
+        return CategoryMediumEntry(date: Date(), category: fallback)
     }
     
     func snapshot(for configuration: SelectCategoryIntent, in context: Context) async -> CategoryMediumEntry {
@@ -31,19 +32,21 @@ struct CategoryMediumProvider: AppIntentTimelineProvider {
            let found = categories.first(where: { $0.id == targetId }) {
             return found
         }
-        return categories.first(where: { $0.id == "classic_stirfry" }) ?? categories[0]
+        return categories.first(where: { $0.id == "classic_stirfry" }) ?? categories.first ?? DishCategory.sampleCategories[0]
     }
 }
 
 struct CategoryMediumWidgetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let entry: CategoryMediumEntry
     
     var body: some View {
-        let topDishes = Array(entry.category.dishes.prefix(3))
+        let topDishes = Array(entry.category.dishes.prefix(2))
+        let categoryDestination = WidgetDataProvider.categoryURL(id: entry.category.id)
         
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Link(destination: URL(string: "cooky://category?id=\(entry.category.id)")!) {
+                Link(destination: categoryDestination) {
                     HStack(spacing: 6) {
                         Text(entry.category.name)
                             .font(.system(size: 15, weight: .bold, design: .serif))
@@ -54,7 +57,7 @@ struct CategoryMediumWidgetView: View {
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground))
+                            .background(WidgetTheme.pillSurface(for: colorScheme))
                             .clipShape(Capsule())
                     }
                 }
@@ -64,15 +67,48 @@ struct CategoryMediumWidgetView: View {
                 WidgetBrandLogoView(nickname: WidgetDataProvider.loadUserNickname(), fontSize: 11.5)
             }
             
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                // 第一个窗口：与快捷入库一致的极简适配相机框（标语「今日美食打卡」内置框中，点击直接拉起相机录入当天日历）
+                Link(destination: URL(string: "cooky://checkin-camera")!) {
+                    VStack(spacing: 8) {
+                        ZStack {
+                            Circle()
+                                .fill(WidgetTheme.iconCircleSurface(for: colorScheme))
+                                .frame(width: 40, height: 40)
+                                .shadow(color: Color.black.opacity(0.04), radius: 3, y: 1)
+                            
+                            Image(systemName: "camera.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(.primary)
+                        }
+                        
+                        Text("今日美食打卡")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 112)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(WidgetTheme.cardSurface(for: colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(WidgetTheme.cardBorder(for: colorScheme), lineWidth: 0.6)
+                    )
+                }
+                
+                // 其余两个窗口保持食谱展示，点击统一打开当前大类菜单
                 ForEach(topDishes) { dish in
-                    Link(destination: URL(string: "cooky://dish?id=\(dish.id)")!) {
+                    Link(destination: categoryDestination) {
                         VStack(alignment: .leading, spacing: 4) {
                             Color.clear
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 78)
                                 .overlay {
-                                    WidgetDishImage(imageName: dish.imageName)
+                                    WidgetDishImage(imageName: dish.imageName, maxPixelSize: 320)
                                 }
                                 .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -96,7 +132,7 @@ struct CategoryMediumWidgetView: View {
         }
         .padding(14)
         .containerBackground(for: .widget) {
-            Color(uiColor: .systemBackground)
+            WidgetTheme.containerBackground(for: colorScheme)
         }
     }
 }

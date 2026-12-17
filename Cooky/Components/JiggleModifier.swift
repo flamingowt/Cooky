@@ -13,16 +13,14 @@ public struct JiggleModifier: ViewModifier {
         let period = 0.25 + Double(seed % 4) * 0.03
         let phase = Double(seed % 5) * 0.6
         
-        if isJiggling {
-            TimelineView(.animation) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let wave = sin((t / period) * 2.0 * .pi + phase)
-                content
-                    .rotationEffect(.degrees(wave * 1.3))
-                    .offset(x: wave * 0.5, y: -wave * 0.4)
-            }
-        } else {
+        // 保持单一视图结构（通过 paused 暂停），避免进入编辑态或开始拖动时 SwiftUI 销毁重建子树导致手势卡死
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isJiggling)) { context in
+            let wave: Double = isJiggling
+                ? sin((context.date.timeIntervalSinceReferenceDate / period) * 2.0 * .pi + phase)
+                : 0.0
             content
+                .rotationEffect(.degrees(wave * 1.3))
+                .offset(x: wave * 0.5, y: -wave * 0.4)
         }
     }
 }

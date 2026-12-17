@@ -199,12 +199,24 @@ private struct OriginalRecipeScaleButtonStyle: ButtonStyle {
 }
 
 public struct DishDetailModalView: View {
+    private static var lastDishViewTimestamps: [String: Date] = [:]
+
+    /// 同一菜谱 5 秒内防抖去重，避免卡片/全屏切换或重绘造成 dish_view 虚高
+    private static func shouldTrackDishView(dishId: String) -> Bool {
+        let now = Date()
+        if let prev = lastDishViewTimestamps[dishId], now.timeIntervalSince(prev) < 5.0 {
+            return false
+        }
+        lastDishViewTimestamps[dishId] = now
+        return true
+    }
     public let dish: Dish
     public let sourceFrame: CGRect
     public let deckItems: [CalendarDeckCardItem]
     public let initialDeckIndex: Int
     public let onLogCooked: ((Dish) -> Void)?
     public let onDishUpdated: ((Dish) -> Void)?
+    @ObservedObject private var liveDataManager = RecipeDataManager.shared
     public let onDismiss: () -> Void
     
     // Deck swipe state (日历多卡模式：复用同一 3D 翻转与展开逻辑，仅叠加 1:1 跟手左右带出切换)
@@ -274,10 +286,19 @@ public struct DishDetailModalView: View {
     private var hasMultipleDeckItems: Bool { deckItems.count > 1 }
 
     private var activeDish: Dish {
+        let base: Dish
         if isDeckMode, currentDeckIndex < deckItems.count, case .dish(let d) = deckItems[currentDeckIndex] {
-            return d
+            base = d
+        } else {
+            base = dish
         }
-        return dish
+        // 实时从 RecipeDataManager 读取最新菜谱，确保改名/编辑后在卡片、全屏与日历多卡中即时生效
+        for cat in liveDataManager.categories {
+            if let fresh = cat.dishes.first(where: { $0.id == base.id }) {
+                return fresh
+            }
+        }
+        return base
     }
 
     private var activePhotoCard: CalendarPhotoCardPayload? {
@@ -465,10 +486,12 @@ public struct DishDetailModalView: View {
         .ignoresSafeArea()
         .onAppear {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            AnalyticsManager.shared.track(eventName: "dish_view", properties: [
-                "dish_id": dish.id,
-                "dish_name": dish.name
-            ])
+            if Self.shouldTrackDishView(dishId: dish.id) {
+                AnalyticsManager.shared.track(eventName: "dish_view", properties: [
+                    "dish_id": dish.id,
+                    "dish_name": dish.name
+                ])
+            }
             // Phase A: 3D Flip Open from original card into Floating Preview Card
             withAnimation(.spring(response: 0.56, dampingFraction: 0.82)) {
                 flipProgress = 1.0
@@ -482,10 +505,13 @@ public struct DishDetailModalView: View {
         }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoExpandFullscreen"))) { _ in
-            withAnimation(.spring(response: 0.55, dampingFraction: 0.86)) {
+            withAnimation(.spring(response: 1.05, dampingFraction: 0.90)) {
                 fullscreenProgress = 1.0
                 interactiveFullscreenDrag = 0.0
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("CookyPromoCloseModal"))) { _ in
+            triggerBookClose()
         }
         #endif
     }
@@ -833,6 +859,7 @@ public struct DishDetailModalView: View {
 
     /// 第一段收回：从全屏顺滑收回到悬浮原卡片位置（此时可左右滑切卡，再次下滑才 3D 翻转关闭）
     private func collapseToFloatingCard() {
+        guard !isEnlargingStep else { return }
         if let sv = scrollViewBox.scrollView {
             let topY = -sv.adjustedContentInset.top
             if sv.contentOffset.y > topY + 1 {
@@ -1880,6 +1907,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
             dishName: dish.name
         )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        isEnlargingStep = true
         isClosingCookingOverlay = false
         cookingOverlayProgress = 0.0
         activeStepGalleryIndex = index
@@ -1899,6 +1927,7 @@ private struct RecipeCleanWhiteBackFaceView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
             activeStepGalleryIndex = nil
             isClosingCookingOverlay = false
+            isEnlargingStep = false
         }
     }
     
@@ -3758,114 +3787,152 @@ public struct CookingModeOverlayView: View {
     private var sharedLiveTimerDock: some View {
         let dockColors: [Color] = {
             if timerFinished {
-                return [Color(red: 0.92, green: 0.22, blue: 0.18), Color(red: 0.78, green: 0.14, blue: 0.16)]
+                return [Color(red: 0.93, green: 0.97, blue: 0.94), Color(red: 0.86, green: 0.94, blue: 0.89)]
             } else if timerIsRunning {
-                return [Color(red: 0.96, green: 0.46, blue: 0.20), Color(red: 0.87, green: 0.29, blue: 0.16)]
+                return [Color(red: 0.996, green: 0.965, blue: 0.925), Color(red: 0.976, green: 0.914, blue: 0.835)]
             } else {
-                return [Color(red: 0.30, green: 0.28, blue: 0.31), Color(red: 0.20, green: 0.19, blue: 0.22)]
+                return [Color(red: 0.965, green: 0.957, blue: 0.941), Color(red: 0.929, green: 0.918, blue: 0.894)]
             }
         }()
-        let shadowTint = timerFinished
-            ? Color(red: 0.88, green: 0.18, blue: 0.16).opacity(0.36)
-            : (timerIsRunning ? Color(red: 0.92, green: 0.36, blue: 0.18).opacity(0.34) : Color.black.opacity(0.20))
+        let accentColor: Color = {
+            if timerFinished {
+                return Color(red: 0.16, green: 0.52, blue: 0.35)
+            } else if timerIsRunning {
+                return Color(red: 0.84, green: 0.36, blue: 0.17)
+            } else {
+                return Color(red: 0.44, green: 0.41, blue: 0.38)
+            }
+        }()
+        let ringGradient = AngularGradient(
+            colors: timerFinished
+                ? [Color(red: 0.24, green: 0.66, blue: 0.45), Color(red: 0.14, green: 0.48, blue: 0.32), Color(red: 0.24, green: 0.66, blue: 0.45)]
+                : (timerIsRunning
+                   ? [Color(red: 0.95, green: 0.55, blue: 0.26), Color(red: 0.84, green: 0.33, blue: 0.16), Color(red: 0.95, green: 0.55, blue: 0.26)]
+                   : [Color(red: 0.54, green: 0.51, blue: 0.48), Color(red: 0.44, green: 0.41, blue: 0.38)]),
+            center: .center
+        )
+        let strokeColor: Color = {
+            if timerFinished {
+                return Color(red: 0.18, green: 0.56, blue: 0.38).opacity(0.28)
+            } else if timerIsRunning {
+                return Color(red: 0.88, green: 0.52, blue: 0.28).opacity(0.28)
+            } else {
+                return Color.black.opacity(0.08)
+            }
+        }()
+        let shadowTint: Color = {
+            if timerFinished {
+                return Color(red: 0.16, green: 0.48, blue: 0.32).opacity(0.12)
+            } else if timerIsRunning {
+                return Color(red: 0.78, green: 0.42, blue: 0.18).opacity(0.13)
+            } else {
+                return Color.black.opacity(0.06)
+            }
+        }()
 
-        return VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.25), lineWidth: 3.5)
-                        .frame(width: 40, height: 40)
-                    Circle()
-                        .trim(from: 0, to: timerFinished ? 1.0 : timerProgress)
-                        .stroke(
-                            Color.white,
-                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+        return HStack(spacing: 13) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.72))
+                    .frame(width: 42, height: 42)
+                Circle()
+                    .stroke(accentColor.opacity(0.15), lineWidth: 3.2)
+                    .frame(width: 42, height: 42)
+                Circle()
+                    .trim(from: 0, to: timerFinished ? 1.0 : timerProgress)
+                    .stroke(
+                        ringGradient,
+                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 42, height: 42)
+                    .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
+                
+                Image(systemName: timerFinished ? "bell.fill" : (timerIsRunning ? "flame.fill" : "pause.fill"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(accentColor)
+            }
+            
+            VStack(alignment: .leading, spacing: 2) {
+                Text(timerFinished ? "时间到 · 可以查看锅里啦" : (timerIsRunning ? "\(timerLabel) · 进行中" : "\(timerLabel) · 已暂停"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(accentColor)
+                Text(timerFinished ? "00:00" : formattedClock(timerRemainingSeconds))
+                    .font(.system(size: 24, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color(red: 0.13, green: 0.11, blue: 0.10))
+            }
+            
+            Spacer()
+            
+            if !timerFinished {
+                Button(action: {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    timerTotalSeconds += 60
+                    timerRemainingSeconds += 60
+                }) {
+                    Text("+1分")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Color(red: 0.28, green: 0.24, blue: 0.21))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(0.86))
+                                .overlay(Capsule().stroke(Color.black.opacity(0.06), lineWidth: 0.6))
                         )
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 40, height: 40)
-                        .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
-                    
-                    Image(systemName: timerFinished ? "bell.fill" : (timerIsRunning ? "flame.fill" : "pause.fill"))
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundColor(.white)
                 }
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(timerFinished ? "时间到！可以查看锅里啦" : (timerIsRunning ? "\(timerLabel) · 进行中" : "\(timerLabel) · 已暂停"))
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundColor(Color.white.opacity(0.88))
-                    Text(timerFinished ? "00:00" : formattedClock(timerRemainingSeconds))
-                        .font(.system(size: 24, weight: .heavy, design: .monospaced))
-                        .foregroundColor(.white)
-                }
-                
-                Spacer()
-                
-                if !timerFinished {
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        timerTotalSeconds += 60
-                        timerRemainingSeconds += 60
-                    }) {
-                        Text("+1分")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(Color.white.opacity(0.22)))
-                    }
-                    .buttonStyle(.plain)
-                    
-                    Button(action: {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        timerIsRunning.toggle()
-                    }) {
-                        Image(systemName: timerIsRunning ? "pause.fill" : "play.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundColor(timerIsRunning ? Color(red: 0.88, green: 0.30, blue: 0.16) : Color(red: 0.22, green: 0.21, blue: 0.24))
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color.white))
-                            .shadow(color: Color.black.opacity(0.14), radius: 4, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                }
+                .buttonStyle(.plain)
                 
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                        timerIsRunning = false
-                        timerFinished = false
-                        timerTotalSeconds = 0
-                        timerRemainingSeconds = 0
-                    }
+                    timerIsRunning.toggle()
                 }) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .bold))
+                    Image(systemName: timerIsRunning ? "pause.fill" : "play.fill")
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundColor(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Color.white.opacity(0.20)))
+                        .frame(width: 34, height: 34)
+                        .background(
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: timerIsRunning
+                                            ? [Color(red: 0.93, green: 0.48, blue: 0.23), Color(red: 0.83, green: 0.32, blue: 0.16)]
+                                            : [Color(red: 0.34, green: 0.31, blue: 0.29), Color(red: 0.24, green: 0.22, blue: 0.20)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                        )
+                        .shadow(color: accentColor.opacity(0.25), radius: 6, y: 2)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 12)
-
-            // 底部高对比度进度细条，厨房远处一眼看清剩余比例
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.18))
-                    Rectangle()
-                        .fill(Color.white.opacity(0.92))
-                        .frame(width: geo.size.width * (timerFinished ? 1.0 : timerProgress))
-                        .animation(.linear(duration: 0.9), value: timerRemainingSeconds)
+            
+            Button(action: {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    timerIsRunning = false
+                    timerFinished = false
+                    timerTotalSeconds = 0
+                    timerRemainingSeconds = 0
                 }
+            }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(Color(red: 0.42, green: 0.39, blue: 0.36))
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(0.80))
+                            .overlay(Circle().stroke(Color.black.opacity(0.06), lineWidth: 0.6))
+                    )
             }
-            .frame(height: 3.5)
+            .buttonStyle(.plain)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: dockColors,
@@ -3874,8 +3941,13 @@ public struct CookingModeOverlayView: View {
                     )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.white.opacity(0.75), lineWidth: 1.0)
+                        .padding(0.8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(strokeColor, lineWidth: 0.9)
                 )
                 .shadow(color: shadowTint, radius: 14, y: 6)
         )

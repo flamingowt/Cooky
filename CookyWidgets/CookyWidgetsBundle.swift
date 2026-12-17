@@ -7,8 +7,6 @@ struct CookyWidgetsBundle: WidgetBundle {
         CookyCalendarWidget()
         CookyQuickImportWidget()
         CookyCategoryMediumWidget()
-        CookyRandomCategoryWidget()
-        CookyLatestDishWidget()
     }
 }
 

@@ -610,6 +610,58 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS idx_audit_created_at ON admin_audit_logs(created_at);
+
+  -- 15. 用户数据轻量备份表（仅存文件夹名 + 入库食谱 ID + 食谱链接，不存图片，用于 iCloud 满/丢失时云端恢复）
+  CREATE TABLE IF NOT EXISTS user_backup_users (
+    user_key TEXT PRIMARY KEY,
+    apple_user_id TEXT NOT NULL DEFAULT '',
+    device_id TEXT NOT NULL DEFAULT '',
+    nickname TEXT NOT NULL DEFAULT '',
+    folder_count INTEGER NOT NULL DEFAULT 0,
+    recipe_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_backup_users_apple ON user_backup_users(apple_user_id);
+  CREATE INDEX IF NOT EXISTS idx_user_backup_users_device ON user_backup_users(device_id);
+  CREATE INDEX IF NOT EXISTS idx_user_backup_users_updated ON user_backup_users(updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS user_recipe_backups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_key TEXT NOT NULL,
+    folder_id TEXT NOT NULL DEFAULT '',
+    folder_name TEXT NOT NULL DEFAULT '',
+    folder_icon TEXT NOT NULL DEFAULT '🍽️',
+    dish_id TEXT NOT NULL,
+    task_id TEXT NOT NULL DEFAULT '',
+    recipe_url TEXT NOT NULL DEFAULT '',
+    dish_name TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_key, dish_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_recipe_backups_user ON user_recipe_backups(user_key);
+  CREATE INDEX IF NOT EXISTS idx_user_recipe_backups_task ON user_recipe_backups(task_id);
+  CREATE INDEX IF NOT EXISTS idx_user_recipe_backups_dish ON user_recipe_backups(dish_id);
+
+  -- 16. 大模型 Token 消耗与成本明细表（用于单次解析成本、单次入库成本与毛利率核算）
+  CREATE TABLE IF NOT EXISTS llm_token_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    app_id TEXT NOT NULL DEFAULT 'cooky',
+    device_id TEXT NOT NULL DEFAULT '',
+    account_id INTEGER NOT NULL DEFAULT 0,
+    model_name TEXT NOT NULL DEFAULT '',
+    feature TEXT NOT NULL DEFAULT 'recipe_parse',
+    billing_type TEXT NOT NULL DEFAULT 'free',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    estimated_cost_cny REAL NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    success INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_llm_token_usage_created ON llm_token_usage(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_llm_token_usage_model ON llm_token_usage(model_name);
 `);
 const missCols = db.prepare("PRAGMA table_info(missing_ingredients)").all().map((c) => c.name);
 if (!missCols.includes("unique_device_count")) {

@@ -4,7 +4,7 @@ import SwiftUI
 struct CalendarWidgetEntry: TimelineEntry {
     let date: Date
     let nickname: String
-    let recordsByDay: [Date: Dish]
+    let imageNameByDay: [Date: String]
     let monthCount: Int
 }
 
@@ -32,12 +32,17 @@ struct CalendarWidgetProvider: TimelineProvider {
         let dishMap = Dictionary(uniqueKeysWithValues: dishes.map { ($0.id, $0) })
         let records = WidgetDataProvider.loadCookingRecords(dishes: dishes)
         
-        var map: [Date: Dish] = [:]
+        var map: [Date: String] = [:]
         var monthCount = 0
-        for rec in records {
+        let sortedRecords = records.sorted { $0.date > $1.date }
+        for rec in sortedRecords {
             let day = calendar.startOfDay(for: rec.date)
-            if map[day] == nil, let dish = dishMap[rec.dishId] {
-                map[day] = dish
+            if let photo = rec.photoFileName, !photo.isEmpty {
+                if map[day] == nil || !(map[day]?.hasPrefix("calendar_photo_") ?? false) {
+                    map[day] = photo
+                }
+            } else if map[day] == nil, let dish = dishMap[rec.dishId], !dish.imageName.isEmpty {
+                map[day] = dish.imageName
             }
             if calendar.isDate(rec.date, equalTo: date, toGranularity: .month) {
                 monthCount += 1
@@ -46,13 +51,14 @@ struct CalendarWidgetProvider: TimelineProvider {
         return CalendarWidgetEntry(
             date: date,
             nickname: WidgetDataProvider.loadUserNickname(),
-            recordsByDay: map,
+            imageNameByDay: map,
             monthCount: monthCount
         )
     }
 }
 
 struct CalendarWidgetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let entry: CalendarWidgetEntry
     private let calendar = Calendar.current
     private let daysOfWeek = ["一", "二", "三", "四", "五", "六", "日"]
@@ -94,7 +100,7 @@ struct CalendarWidgetView: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+                    .background(WidgetTheme.pillSurface(for: colorScheme))
                     .clipShape(Capsule())
                 }
                 .frame(height: headerHeight)
@@ -127,7 +133,7 @@ struct CalendarWidgetView: View {
         }
         .widgetURL(URL(string: "cooky://calendar"))
         .containerBackground(for: .widget) {
-            Color(uiColor: .systemBackground)
+            WidgetTheme.containerBackground(for: colorScheme)
         }
     }
     
@@ -135,15 +141,15 @@ struct CalendarWidgetView: View {
     private func dayCell(for date: Date, rowHeight: CGFloat, avatarSize: CGFloat) -> some View {
         let dayStart = calendar.startOfDay(for: date)
         let isToday = calendar.isDateInToday(date)
-        let dish = entry.recordsByDay[dayStart]
+        let imageName = entry.imageNameByDay[dayStart]
         
         VStack(spacing: 3) {
             Text("\(calendar.component(.day, from: date))")
                 .font(.system(size: 10.5, weight: isToday ? .bold : .medium))
                 .foregroundColor(isToday ? .orange : Color(uiColor: .secondaryLabel))
             
-            if let dish = dish {
-                WidgetDishImage(imageName: dish.imageName)
+            if let imageName = imageName {
+                WidgetDishImage(imageName: imageName, maxPixelSize: 140)
                     .frame(width: avatarSize, height: avatarSize)
                     .clipShape(Circle())
                     .overlay(

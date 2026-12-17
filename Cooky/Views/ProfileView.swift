@@ -148,6 +148,16 @@ public struct ProfileView: View {
     @State private var activeSafariURL: SafariURLItem? = nil
     @State private var isCheckingUpdate: Bool = false
     @State private var updateAlert: UpdateCheckAlert? = nil
+    @State private var showECSRestoreConfirm: Bool = false
+    @State private var showECSRestoreSheet: Bool = false
+    @State private var ecsRestorePhase: ECSRestorePhase = .restoring
+
+    private enum ECSRestorePhase: Equatable {
+        case restoring
+        case restored(count: Int, folders: [String])
+        case noNewData
+        case failed(String)
+    }
 
     private struct UpdateCheckAlert: Identifiable {
         let id = UUID()
@@ -350,6 +360,15 @@ public struct ProfileView: View {
                                     }
                                 }
                             }
+
+                            groupDivider
+                            settingRow(
+                                icon: "arrow.down.doc",
+                                title: "数据恢复"
+                            ) {
+                                AnalyticsManager.shared.track(eventName: "profile_action", properties: ["action": "tap_ecs_restore"])
+                                showECSRestoreConfirm = true
+                            }
                         }
 
                         // 分组 1：服务与支持
@@ -478,6 +497,20 @@ public struct ProfileView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("退出后将恢复出厂预设菜谱与空白日历，原账号数据已完整保存在本地缓存与 iCloud，重新登录 Apple ID 即可秒速恢复。")
+        }
+        .alert("数据恢复", isPresented: $showECSRestoreConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("确认恢复") {
+                startECSRestore()
+            }
+        } message: {
+            Text("当 iCloud 存储空间已满或出现数据丢失时，可尝试从云端备份恢复您的食谱数据（不含图片，仅恢复文字与步骤）。是否立即恢复？")
+        }
+        .sheet(isPresented: $showECSRestoreSheet) {
+            ecsRestoreSheetView
+                .presentationDetents([.height(340)])
+                .presentationDragIndicator(.visible)
+                .interactiveDismissDisabled(ecsRestorePhase == .restoring)
         }
         .sheet(isPresented: $showAccountSheet) {
             AccountManagementSheet(
@@ -635,6 +668,174 @@ public struct ProfileView: View {
                 }
             }
         }
+    }
+
+    // MARK: - ECS 云端数据恢复
+
+    private func startECSRestore() {
+        ecsRestorePhase = .restoring
+        showECSRestoreSheet = true
+        Task {
+            // 保证「正在恢复」过渡界面至少展示 0.65s，避免闪烁
+            let start = Date()
+            let result = await CookyECSBackupManager.shared.restoreFromCloud()
+            let elapsed = Date().timeIntervalSince(start)
+            if elapsed < 0.65 {
+                try? await Task.sleep(nanoseconds: UInt64((0.65 - elapsed) * 1_000_000_000))
+            }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    switch result {
+                    case .restored(let count, let folders):
+                        ecsRestorePhase = .restored(count: count, folders: folders)
+                    case .noNewData:
+                        ecsRestorePhase = .noNewData
+                    case .failed(let msg):
+                        ecsRestorePhase = .failed(msg)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var ecsRestoreSheetView: some View {
+        VStack(spacing: 18) {
+            Spacer(minLength: 8)
+
+            switch ecsRestorePhase {
+            case .restoring:
+                ZStack {
+                    Circle()
+                        .fill(Color(red: 0.96, green: 0.94, blue: 0.91))
+                        .frame(width: 72, height: 72)
+                    ProgressView()
+                        .scaleEffect(1.35)
+                        .tint(Color(red: 0.85, green: 0.36, blue: 0.16))
+                }
+                Text("正在恢复数据...")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.primary)
+                Text("正在连接云端服务器查找您的备份食谱，并与本机数据比对，请稍候。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+
+            case .restored(let count, let folders):
+                ZStack {
+                    Circle()
+                        .fill(Color.green.opacity(0.12))
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 38))
+                        .foregroundColor(.green)
+                }
+                Text("已成功恢复 \(count) 条数据")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.primary)
+                if !folders.isEmpty {
+                    Text("已恢复至文件夹：\(folders.joined(separator: "、"))（仅含文字与步骤，不含图片）")
+                        .font(.system(size: 13.5))
+                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                }
+                Button {
+                    showECSRestoreSheet = false
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Capsule().fill(Color.black))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 28)
+                .padding(.top, 6)
+
+            case .noNewData:
+                ZStack {
+                    Circle()
+                        .fill(Color(uiColor: .secondarySystemFill))
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "tray")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundColor(Color(uiColor: .secondaryLabel))
+                }
+                Text("没有数据可以恢复")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.primary)
+                Text("云端备份中的食谱均已存在于本机，或暂无可恢复的新增记录。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                Button {
+                    showECSRestoreSheet = false
+                } label: {
+                    Text("我知道了")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Capsule().fill(Color.black))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 28)
+                .padding(.top, 6)
+
+            case .failed(let message):
+                ZStack {
+                    Circle()
+                        .fill(Color.orange.opacity(0.14))
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 32))
+                        .foregroundColor(.orange)
+                }
+                Text("恢复未能完成")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundColor(.primary)
+                Text(message)
+                    .font(.system(size: 13.5))
+                    .foregroundColor(Color(uiColor: .secondaryLabel))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                HStack(spacing: 12) {
+                    Button {
+                        showECSRestoreSheet = false
+                    } label: {
+                        Text("关闭")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(Capsule().fill(Color(uiColor: .secondarySystemFill)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        startECSRestore()
+                    } label: {
+                        Text("重试")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(Capsule().fill(Color.black))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 6)
+            }
+
+            Spacer(minLength: 10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
     }
 
     // MARK: - Group & Row Builders

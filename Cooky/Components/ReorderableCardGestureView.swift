@@ -4,6 +4,7 @@ import UIKit
 public struct ReorderableCardGestureView: UIViewRepresentable {
     public let isEnabled: Bool
     public var minimumPressDuration: Double = 0.16
+    public var allowsTitleBandTapPassthrough: Bool = false
     public let onLongPressBegan: (CGPoint) -> Void
     public var onLongPressBeganWithScrollView: ((CGPoint, UIScrollView?) -> Void)? = nil
     public let onDragChanged: (CGPoint, CGSize) -> Void
@@ -13,6 +14,7 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
     public init(
         isEnabled: Bool,
         minimumPressDuration: Double = 0.16,
+        allowsTitleBandTapPassthrough: Bool = false,
         onLongPressBegan: @escaping (CGPoint) -> Void,
         onLongPressBeganWithScrollView: ((CGPoint, UIScrollView?) -> Void)? = nil,
         onDragChanged: @escaping (CGPoint, CGSize) -> Void,
@@ -21,6 +23,7 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
     ) {
         self.isEnabled = isEnabled
         self.minimumPressDuration = minimumPressDuration
+        self.allowsTitleBandTapPassthrough = allowsTitleBandTapPassthrough
         self.onLongPressBegan = onLongPressBegan
         self.onLongPressBeganWithScrollView = onLongPressBeganWithScrollView
         self.onDragChanged = onDragChanged
@@ -35,21 +38,33 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
         
         let recognizer = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleGesture(_:)))
         recognizer.minimumPressDuration = minimumPressDuration
-        recognizer.allowableMovement = 12
+        recognizer.allowableMovement = 24
         recognizer.cancelsTouchesInView = false
         recognizer.delegate = context.coordinator
         view.addGestureRecognizer(recognizer)
+        view.onDetachedFromWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.forceCancelIfNeeded()
+        }
         context.coordinator.recognizer = recognizer
         return view
     }
     
     public func updateUIView(_ uiView: ReorderGestureHandlingView, context: Context) {
-        uiView.isUserInteractionEnabled = isEnabled
+        let wasEnabled = context.coordinator.parent.isEnabled
         context.coordinator.parent = self
-        context.coordinator.recognizer?.isEnabled = isEnabled
+        uiView.allowsTitleBandTapPassthrough = allowsTitleBandTapPassthrough
+        uiView.isUserInteractionEnabled = isEnabled
         context.coordinator.recognizer?.minimumPressDuration = minimumPressDuration
+        if wasEnabled && !isEnabled && context.coordinator.isActivelyDragging {
+            context.coordinator.forceCancelIfNeeded()
+        }
+        context.coordinator.recognizer?.isEnabled = isEnabled
     }
     
+    public static func dismantleUIView(_ uiView: ReorderGestureHandlingView, coordinator: Coordinator) {
+        coordinator.forceCancelIfNeeded()
+    }
+
     public func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
@@ -59,6 +74,16 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
         weak var recognizer: UILongPressGestureRecognizer?
         private var initialTouchLocation: CGPoint = .zero
         private var hasDetachedInitialScrollPanTouch: Bool = false
+        var isActivelyDragging: Bool = false
+
+        func forceCancelIfNeeded() {
+            guard isActivelyDragging else { return }
+            isActivelyDragging = false
+            hasDetachedInitialScrollPanTouch = false
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.onDragCancelled()
+            }
+        }
         
         init(parent: ReorderableCardGestureView) {
             self.parent = parent
@@ -136,13 +161,14 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
         }
         
         @objc func handleGesture(_ gesture: UILongPressGestureRecognizer) {
-            guard parent.isEnabled else { return }
             let windowLocation = gesture.numberOfTouches > 0
                 ? gesture.location(ofTouch: 0, in: nil)
                 : gesture.location(in: nil)
             
             switch gesture.state {
             case .began:
+                guard parent.isEnabled else { return }
+                isActivelyDragging = true
                 initialTouchLocation = windowLocation
                 gesture.cancelsTouchesInView = false
                 if !hasDetachedInitialScrollPanTouch {
@@ -153,6 +179,7 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
                 parent.onLongPressBeganWithScrollView?(windowLocation, sv)
                 
             case .changed:
+                guard parent.isEnabled, isActivelyDragging else { return }
                 let translation = CGSize(
                     width: windowLocation.x - initialTouchLocation.x,
                     height: windowLocation.y - initialTouchLocation.y
@@ -160,11 +187,15 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
                 parent.onDragChanged(windowLocation, translation)
                 
             case .ended:
+                guard isActivelyDragging else { return }
+                isActivelyDragging = false
                 hasDetachedInitialScrollPanTouch = false
                 gesture.cancelsTouchesInView = false
                 parent.onDragEnded()
                 
             case .cancelled, .failed:
+                guard isActivelyDragging else { return }
+                isActivelyDragging = false
                 hasDetachedInitialScrollPanTouch = false
                 gesture.cancelsTouchesInView = false
                 parent.onDragCancelled()
@@ -177,10 +208,27 @@ public struct ReorderableCardGestureView: UIViewRepresentable {
 }
 
 public class ReorderGestureHandlingView: UIView {
+    public var allowsTitleBandTapPassthrough: Bool = false
+    public var onDetachedFromWindow: (() -> Void)? = nil
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            onDetachedFromWindow?()
+        }
+    }
+
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         // Leave top-right region (delete badge button) free to receive taps directly
         if point.x >= (bounds.width - 55) && point.y <= 55 {
             return nil
+        }
+        // Leave centered category title band free in edit mode so user can tap to show cursor & rename directly
+        if allowsTitleBandTapPassthrough {
+            let sideInset: CGFloat = 52
+            if point.x >= sideInset && point.x <= (bounds.width - sideInset) && point.y >= 36 && point.y <= 88 {
+                return nil
+            }
         }
         return super.hitTest(point, with: event)
     }
